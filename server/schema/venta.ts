@@ -13,7 +13,7 @@ export const venta = coreTable("ventas", {
     telefono: text('telefono'),
     direccion: text('direccion'),
     pagado: boolean("pagado").default(false).notNull(),
-    recargo: real("recargo").default(0.05),
+    recargo: real("recargo").default(0),
     subTotal: real("subtotal").notNull(),
     descuento: real("descuento").default(0),
     total: real("total").notNull(),

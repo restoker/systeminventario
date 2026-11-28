@@ -28,6 +28,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { cartStore } from '@/store/cartStore';
 import ModalDetalleProducto from './ModalDetalleProducto';
 import ModalCobrarVenta, { TipoComprobantePosItem } from './ModalCobrarVenta';
+import type { RucPrincipalTicketInfo } from './TicketVenta';
 
 export interface PosStockItem {
     id: string;
@@ -67,6 +68,7 @@ interface PosTerminalProps {
     tipoDocumentos?: TipoDocumentoDto[];
     tiposComprobante?: TipoComprobantePosItem[];
     tiposPago?: TipoPagoDto[];
+    rucPrincipal?: RucPrincipalTicketInfo | null;
     recargoTarjeta?: number;
     canChangeSucursal?: boolean;
 }
@@ -86,11 +88,13 @@ interface CartItem {
 export default function PosTerminal({
     sucursal,
     sucursales = [],
+    caja,
     usuario,
     stocks,
     tipoDocumentos = [],
     tiposComprobante = [],
     tiposPago = [],
+    rucPrincipal = null,
     recargoTarjeta = 0.05,
     canChangeSucursal = false,
 }: PosTerminalProps) {
@@ -253,6 +257,7 @@ export default function PosTerminal({
     const handleConfirmSale = () => {
         setCart([]);
         clearOrder();
+        router.refresh();
     };
 
     return (
@@ -701,6 +706,8 @@ export default function PosTerminal({
                 igvTotal={igvTotal}
                 total={total}
                 sucursal={sucursal}
+                cajaId={caja?.id}
+                rucPrincipal={rucPrincipal}
                 vendedorNombre={usuario.name || usuario.username || 'Cajero'}
                 tipoDocumentos={tipoDocumentos}
                 tiposComprobante={tiposComprobante}

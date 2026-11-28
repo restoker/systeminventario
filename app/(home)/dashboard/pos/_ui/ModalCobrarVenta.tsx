@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Controller, useForm, useWatch, type FieldErrors } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
 import {
     XIcon,
     CoinsIcon,
@@ -15,13 +17,19 @@ import {
     FileTextIcon,
     RotateCcwIcon,
     SparklesIcon,
-    AlertCircleIcon,
     CheckIcon,
     ShoppingBagIcon,
     SmartphoneIcon,
-    ArrowUpRightIcon
+    TagIcon,
+    PercentIcon,
+    ChevronDownIcon,
+    ChevronUpIcon,
+    PhoneIcon,
+    MessageCircleIcon,
+    MapPinIcon
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { useAction } from 'next-safe-action/hooks';
 
 import { Sucursal, TipoDocumentoDto, TipoPagoDto } from '@/interfaces';
 import { Button } from '@/components/ui/button';
@@ -29,11 +37,20 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { getInfoDocumento, getRucBusiness } from '@/server/actions/get-info-dni-ruc';
+import { newVentaAction } from '@/server/actions/venta/new-venta-action';
+import {
+    checkoutFormSchema,
+    type CheckoutFormInput,
+    type CheckoutFormValues,
+} from '@/types/new-venta-schema';
 import TicketVenta, {
     TicketGeneratedData,
     CartCheckoutItem,
+    RucPrincipalTicketInfo,
     downloadTicketImage,
-    printTicket
+    printTicket,
+    normalizeWhatsAppPhone,
+    sendTicketWhatsApp
 } from './TicketVenta';
 
 export type { TicketGeneratedData, CartCheckoutItem };
@@ -47,6 +64,8 @@ export interface TipoComprobantePosItem {
     correlative?: number;
 }
 
+type DiscountMode = 'percent' | 'amount' | 'finalPrice';
+
 interface ModalCobrarVentaProps {
     isOpen: boolean;
     onClose: () => void;
@@ -55,6 +74,8 @@ interface ModalCobrarVentaProps {
     igvTotal: number;
     total: number;
     sucursal: Sucursal;
+    cajaId?: string;
+    rucPrincipal?: RucPrincipalTicketInfo | null;
     vendedorNombre: string;
     tipoDocumentos?: TipoDocumentoDto[];
     tiposComprobante?: TipoComprobantePosItem[];
@@ -169,9 +190,10 @@ export default function ModalCobrarVenta({
     isOpen,
     onClose,
     cart,
-    igvTotal,
     total,
     sucursal,
+    cajaId,
+    rucPrincipal = null,
     vendedorNombre,
     tipoDocumentos = [],
     tiposComprobante = [],
@@ -232,38 +254,176 @@ export default function ModalCobrarVenta({
         return efectivo?.id || pagosCatalog[0]?.id || '';
     }, [pagosCatalog]);
 
-    // Estados del formulario de cobro
-    const [selectedTipoDocId, setSelectedTipoDocId] = useState<string>(defaultTipoDocId);
-    const [numeroDocumento, setNumeroDocumento] = useState<string>('');
-    const [clienteNombre, setClienteNombre] = useState<string>('');
-    const [clienteDireccion, setClienteDireccion] = useState<string>('');
-    const [selectedTipoComprobanteId, setSelectedTipoComprobanteId] = useState<string>(defaultTipoComprobanteId);
-    const [selectedTipoPagoId, setSelectedTipoPagoId] = useState<string>(defaultTipoPagoId);
-    const [montoRecibidoInput, setMontoRecibidoInput] = useState<string>('');
+    const defaultFormValues = useMemo<CheckoutFormValues>(
+        () => ({
+            tipoComprobanteId: defaultTipoComprobanteId,
+            tipoPagoId: defaultTipoPagoId,
+            tipoDocumentoId: defaultTipoDocId,
+            numeroDocumento: '',
+            clienteNombre: '',
+            clienteDireccion: '',
+            clienteTelefono: '',
+            discountInput: '',
+            montoRecibidoInput: '',
+        }),
+        [defaultTipoComprobanteId, defaultTipoPagoId, defaultTipoDocId]
+    );
+
+    // Formulario gestionado con React Hook Form + Zod
+    const {
+        control,
+        register,
+        handleSubmit,
+        setValue,
+        setError,
+        clearErrors,
+        reset,
+        formState: { errors },
+    } = useForm<CheckoutFormInput, unknown, CheckoutFormValues>({
+        resolver: zodResolver(checkoutFormSchema),
+        defaultValues: defaultFormValues,
+    });
+
+    const watchedValues = useWatch({ control });
+    const selectedTipoDocId = watchedValues.tipoDocumentoId ?? defaultTipoDocId;
+    const numeroDocumento = watchedValues.numeroDocumento ?? '';
+    const clienteNombre = watchedValues.clienteNombre ?? '';
+    const clienteDireccion = watchedValues.clienteDireccion ?? '';
+    const clienteTelefono = watchedValues.clienteTelefono ?? '';
+    const selectedTipoComprobanteId = watchedValues.tipoComprobanteId ?? defaultTipoComprobanteId;
+    const selectedTipoPagoId = watchedValues.tipoPagoId ?? defaultTipoPagoId;
+    const montoRecibidoInput = watchedValues.montoRecibidoInput ?? '';
+    const discountInput = watchedValues.discountInput ?? '';
+
+    // Estados de UI auxiliares (efectos visuales, búsqueda de documento y panel colapsable)
+    const [isExactAmountSelected, setIsExactAmountSelected] = useState<boolean>(false);
     const [isPulsing, setIsPulsing] = useState<boolean>(false);
     const [isSearchingDoc, setIsSearchingDoc] = useState<boolean>(false);
+    const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    // Estados de UI del descuento inteligente (colapsable)
+    const [isDiscountOpen, setIsDiscountOpen] = useState<boolean>(false);
+    const [discountMode, setDiscountMode] = useState<DiscountMode>('percent');
 
     // Efecto visual suave de pulso luminoso al ingresar o cambiar el monto (sin vibración)
-    useEffect(() => {
-        if (!montoRecibidoInput.trim()) return;
+    const triggerAmountPulse = () => {
+        if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
         setIsPulsing(true);
-        const timer = setTimeout(() => setIsPulsing(false), 220);
-        return () => clearTimeout(timer);
-    }, [montoRecibidoInput]);
+        pulseTimerRef.current = setTimeout(() => setIsPulsing(false), 220);
+    };
 
-    // Estado del ticket generado tras cobrar
+    useEffect(() => {
+        return () => {
+            if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+        };
+    }, []);
+
+    // Estado del ticket generado tras cobrar (y si la venta se registró sin comprobante por "Falta pagar")
     const [generatedTicket, setGeneratedTicket] = useState<TicketGeneratedData | null>(null);
-    const [ticketSequence, setTicketSequence] = useState<number>(1);
+    const [generatedSinComprobante, setGeneratedSinComprobante] = useState<boolean>(false);
+    const [generatedSaldoPendiente, setGeneratedSaldoPendiente] = useState<number>(0);
+    const [whatsappPhoneInput, setWhatsappPhoneInput] = useState<string>('');
+    const submittedCartRef = useRef<CartCheckoutItem[]>([]);
+
+    const { execute: executeNewVenta, status: ventaStatus } = useAction(newVentaAction, {
+        onSuccess: ({ data }) => {
+            if (data?.ok && data.data) {
+                const res = data.data;
+                const fecha = new Date(res.fechaIso);
+                const fechaEmision = fecha.toLocaleDateString('es-PE', {
+                    day: '2-digit',
+                    month: '2-digit',
+                    year: 'numeric',
+                });
+                const horaEmision = fecha.toLocaleTimeString('es-PE', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                });
+
+                const ticketFinal: TicketGeneratedData = {
+                    numeroTicket: res.numeroComprobante ?? 'SIN COMPROBANTE',
+                    fechaEmision,
+                    horaEmision,
+                    tipoComprobanteNombre: res.tipoComprobanteNombre,
+                    tipoComprobanteSunat: res.tipoComprobanteSunat,
+                    serie: res.serie ?? '-',
+                    correlativo: res.correlativo ?? '-',
+                    tipoDocumentoNombre: res.tipoDocumentoNombre,
+                    numeroDocumento: res.numeroDocumento,
+                    clienteNombre: res.clienteNombre,
+                    clienteDireccion: res.clienteDireccion,
+                    clienteTelefono: res.clienteTelefono,
+                    items: submittedCartRef.current,
+                    subtotalBruto: res.descuento > 0 ? res.subTotal : undefined,
+                    descuento: res.descuento > 0 ? res.descuento : undefined,
+                    descuentoPorcentaje:
+                        res.descuento > 0 && res.subTotal > 0
+                            ? Number(((res.descuento / res.subTotal) * 100).toFixed(2))
+                            : undefined,
+                    opGravada: res.opGravada,
+                    igv: res.igv,
+                    total: res.total,
+                    montoRecibido: res.montoRecibido,
+                    vuelto: res.vuelto,
+                    sucursal,
+                    rucPrincipal,
+                    vendedorNombre,
+                    tipoPagoNombre: res.tipoPagoNombre,
+                    tipoPagoId: res.tipoPagoId,
+                    recargoTarjeta: res.recargo > 0 ? res.porcentajeRecargo : undefined,
+                    montoRecargo: res.recargo > 0 ? res.recargo : undefined,
+                };
+
+                setGeneratedSinComprobante(Boolean(res.sinComprobante));
+                setGeneratedSaldoPendiente(res.saldoPendiente);
+                setWhatsappPhoneInput(res.clienteTelefono ?? '');
+                setGeneratedTicket(ticketFinal);
+                onConfirmSale(ticketFinal);
+                toast.success(data.msg);
+            } else {
+                toast.error(data?.msg || 'No se pudo registrar la venta.');
+            }
+        },
+        onError: ({ error }) => {
+            const validationErrors = error.validationErrors as Record<string, unknown> | undefined;
+            let firstValidationMsg: string | null = null;
+            if (validationErrors) {
+                for (const val of Object.values(validationErrors)) {
+                    if (Array.isArray(val) && typeof val[0] === 'string') {
+                        firstValidationMsg = val[0];
+                        break;
+                    }
+                    if (
+                        val &&
+                        typeof val === 'object' &&
+                        '_errors' in val &&
+                        Array.isArray((val as { _errors?: unknown[] })._errors) &&
+                        typeof (val as { _errors: unknown[] })._errors[0] === 'string'
+                    ) {
+                        firstValidationMsg = (val as { _errors: string[] })._errors[0];
+                        break;
+                    }
+                }
+            }
+            toast.error(
+                firstValidationMsg || error.serverError || 'Error inesperado al registrar la venta.'
+            );
+        },
+    });
+
+    const isSubmitting = ventaStatus === 'executing';
 
     const handleCloseModal = () => {
-        setSelectedTipoDocId(defaultTipoDocId);
-        setNumeroDocumento('');
-        setClienteNombre('');
-        setClienteDireccion('');
-        setSelectedTipoComprobanteId(defaultTipoComprobanteId);
-        setSelectedTipoPagoId(defaultTipoPagoId);
-        setMontoRecibidoInput('');
+        if (isSubmitting) return;
+        reset(defaultFormValues);
+        setIsExactAmountSelected(false);
+        setIsDiscountOpen(false);
+        setDiscountMode('percent');
         setGeneratedTicket(null);
+        setGeneratedSinComprobante(false);
+        setGeneratedSaldoPendiente(0);
+        setWhatsappPhoneInput('');
         setIsSearchingDoc(false);
         onClose();
     };
@@ -272,14 +432,14 @@ export default function ModalCobrarVenta({
     useEffect(() => {
         if (!isOpen) return;
         const handleKeyDown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
+            if (e.key === 'Escape' && !isSubmitting) {
                 handleCloseModal();
             }
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isOpen]);
+    }, [isOpen, isSubmitting]);
 
     const selectedTipoDoc = useMemo(
         () => documentosCatalog.find((d) => d.id === selectedTipoDocId) || documentosCatalog[0],
@@ -317,15 +477,85 @@ export default function ModalCobrarVenta({
         return !isTarjeta && !isYapePlin && !isDeposito && !isFaltaPagar;
     }, [isTarjeta, isYapePlin, isDeposito, isFaltaPagar]);
 
+    // 1. Cálculo inteligente de descuento (Porcentaje, Monto Fijo o Precio Final) aplicado al total de productos
+    const montoDescuento = useMemo(() => {
+        if (total <= 0 || !discountInput.trim()) return 0;
+        const parsed = parseFloat(discountInput);
+        if (!Number.isFinite(parsed) || parsed < 0) return 0;
+
+        let computed = 0;
+        if (discountMode === 'percent') {
+            computed = (total * Math.min(parsed, 100)) / 100;
+        } else if (discountMode === 'amount') {
+            computed = Math.min(parsed, total);
+        } else {
+            // Modo 'finalPrice': el cajero escribe el precio cerrado deseado (ej. 50)
+            if (parsed >= total) return 0;
+            computed = total - Math.max(0, parsed);
+        }
+        return Number(Math.min(Math.max(0, computed), total).toFixed(2));
+    }, [total, discountInput, discountMode]);
+
+    const descuentoPorcentaje = useMemo(() => {
+        if (total <= 0 || montoDescuento <= 0) return 0;
+        return Number(((montoDescuento / total) * 100).toFixed(2));
+    }, [total, montoDescuento]);
+
+    const subtotalNeto = useMemo(() => {
+        return Number(Math.max(0, total - montoDescuento).toFixed(2));
+    }, [total, montoDescuento]);
+
+    // 2. Recargo por tarjeta calculado sobre el importe neto (después del descuento)
     const porcentajeRecargo = recargoTarjeta;
     const montoRecargo = useMemo(() => {
-        if (!isTarjeta) return 0;
-        return Number((total * porcentajeRecargo).toFixed(2));
-    }, [isTarjeta, total, porcentajeRecargo]);
+        if (!isTarjeta || subtotalNeto <= 0) return 0;
+        return Number((subtotalNeto * porcentajeRecargo).toFixed(2));
+    }, [isTarjeta, subtotalNeto, porcentajeRecargo]);
 
     const totalFinal = useMemo(() => {
-        return isTarjeta ? Number((total + montoRecargo).toFixed(2)) : total;
-    }, [isTarjeta, total, montoRecargo]);
+        return Number((subtotalNeto + montoRecargo).toFixed(2));
+    }, [subtotalNeto, montoRecargo]);
+
+    // Atajos dinámicos de redondeo inteligente según el total actual
+    const smartRoundingSuggestions = useMemo(() => {
+        if (total <= 0) return [];
+        const suggestions: { targetPrice: number; ahorro: number; label: string }[] = [];
+        const seen = new Set<number>();
+        const maxSuggestionDiscount = Number((total * 0.15).toFixed(2));
+
+        const tryPush = (targetPrice: number, label: string) => {
+            if (targetPrice <= 0 || targetPrice >= total || seen.has(targetPrice)) return;
+            const ahorro = Number((total - targetPrice).toFixed(2));
+            if (ahorro <= 0 || ahorro > maxSuggestionDiscount + 0.001) return;
+            seen.add(targetPrice);
+            suggestions.push({ targetPrice, ahorro, label });
+        };
+
+        // 1. Quitar céntimos (ej. 53.70 -> 53.00)
+        const floorInt = Math.floor(total);
+        if (total - floorInt >= 0.01) {
+            tryPush(floorInt, `Sin céntimos (S/ ${floorInt.toFixed(0)})`);
+        }
+
+        // 2. Redondeo a múltiplo de 5 inferior (ej. 53.70 -> 50, 58 -> 55)
+        const floor5 = Math.floor((total - 0.01) / 5) * 5;
+        if (floor5 > 0 && floor5 !== floorInt) {
+            tryPush(floor5, `Dejar en S/ ${floor5}`);
+        }
+
+        // 3. Redondeo a múltiplo de 10 inferior (ej. 128 -> 120)
+        const floor10 = Math.floor((total - 0.01) / 10) * 10;
+        if (floor10 > 0 && floor10 !== floor5 && floor10 !== floorInt) {
+            tryPush(floor10, `Dejar en S/ ${floor10}`);
+        }
+
+        return suggestions.slice(0, 3);
+    }, [total]);
+
+    // Si el cajero había fijado "Monto Exacto", el monto mostrado se mantiene sincronizado automáticamente con totalFinal
+    const effectiveMontoRecibidoInput = isExactAmountSelected && totalFinal > 0
+        ? totalFinal.toFixed(2)
+        : montoRecibidoInput;
 
     // Billetes sugeridos de pago rápido (Quick Cash): ej. si total es 38, sugiere 50 y 100
     const suggestedCashBills = useMemo(() => {
@@ -341,13 +571,13 @@ export default function ModalCobrarVenta({
     const isSinDoc = docNameUpper.includes('SIN DOC');
 
     // El input NO tiene valor por defecto: el usuario debe ingresar lo que recibe
-    const hasEnteredAmount = montoRecibidoInput.trim() !== '';
+    const hasEnteredAmount = effectiveMontoRecibidoInput.trim() !== '';
 
     const montoRecibido = useMemo(() => {
         if (!hasEnteredAmount) return 0;
-        const parsed = parseFloat(montoRecibidoInput);
+        const parsed = parseFloat(effectiveMontoRecibidoInput);
         return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-    }, [hasEnteredAmount, montoRecibidoInput]);
+    }, [hasEnteredAmount, effectiveMontoRecibidoInput]);
 
     const isFullyPaid = useMemo(() => {
         return hasEnteredAmount && montoRecibido >= totalFinal;
@@ -363,15 +593,53 @@ export default function ModalCobrarVenta({
         return Math.max(0, Number((totalFinal - montoRecibido).toFixed(2)));
     }, [hasEnteredAmount, montoRecibido, totalFinal]);
 
+    // Desglose SUNAT (IGV 18% incluido en el importe neto con descuento)
     const opGravada = useMemo(() => {
-        return Number((totalFinal - igvTotal).toFixed(2));
-    }, [totalFinal, igvTotal]);
+        if (subtotalNeto <= 0) return 0;
+        return Number((subtotalNeto / 1.18).toFixed(2));
+    }, [subtotalNeto]);
 
-    // Correlativo estimado para vista previa
+    const igvCalculado = useMemo(() => {
+        if (subtotalNeto <= 0) return 0;
+        return Number((subtotalNeto - opGravada).toFixed(2));
+    }, [subtotalNeto, opGravada]);
+
+    // Cambio de modo de descuento convirtiendo automáticamente el valor actual
+    const handleSwitchDiscountMode = (nextMode: DiscountMode) => {
+        if (nextMode === discountMode) return;
+        if (montoDescuento > 0) {
+            if (nextMode === 'percent') {
+                setValue('discountInput', descuentoPorcentaje.toString(), { shouldDirty: true });
+            } else if (nextMode === 'amount') {
+                setValue('discountInput', montoDescuento.toFixed(2), { shouldDirty: true });
+            } else {
+                setValue('discountInput', subtotalNeto.toFixed(2), { shouldDirty: true });
+            }
+        } else {
+            setValue('discountInput', '', { shouldDirty: true });
+        }
+        setDiscountMode(nextMode);
+    };
+
+    const handleApplyPercentPreset = (pct: number) => {
+        setDiscountMode('percent');
+        setValue('discountInput', String(pct), { shouldDirty: true });
+    };
+
+    const handleApplyRoundingPreset = (targetPrice: number) => {
+        setDiscountMode('finalPrice');
+        setValue('discountInput', targetPrice.toFixed(2), { shouldDirty: true });
+    };
+
+    const handleClearDiscount = () => {
+        setValue('discountInput', '', { shouldDirty: true });
+    };
+
+    // Correlativo estimado para vista previa (8 dígitos; el servidor asigna el definitivo atómicamente)
     const previewCorrelativo = useMemo(() => {
-        const base = (selectedComprobante?.correlative ?? 0) + ticketSequence;
-        return String(base).padStart(6, '0');
-    }, [selectedComprobante, ticketSequence]);
+        const base = (selectedComprobante?.correlative ?? 0) + 1;
+        return String(base).padStart(8, '0');
+    }, [selectedComprobante]);
 
     const previewSerie = useMemo(() => {
         if (selectedComprobante?.serie) return selectedComprobante.serie;
@@ -383,39 +651,52 @@ export default function ModalCobrarVenta({
 
     // Al cambiar tipo de comprobante a Factura, sugerir RUC automáticamente
     const handleComprobanteChange = (newCompId: string) => {
-        setSelectedTipoComprobanteId(newCompId);
+        setValue('tipoComprobanteId', newCompId, { shouldDirty: true, shouldValidate: true });
+        clearErrors('numeroDocumento');
         const comp = comprobantesCatalog.find((c) => c.id === newCompId);
         if (comp && comp.nombre.toLowerCase().includes('factura')) {
             const rucDoc = documentosCatalog.find((d) => d.nombre.toUpperCase() === 'RUC');
             if (rucDoc) {
-                setSelectedTipoDocId(rucDoc.id);
+                setValue('tipoDocumentoId', rucDoc.id, { shouldDirty: true });
             }
         }
     };
 
     // Al cambiar tipo de pago: NO se agrega ningún valor por defecto al monto recibido
     const handleTipoPagoChange = (newPagoId: string) => {
-        setSelectedTipoPagoId(newPagoId);
+        setValue('tipoPagoId', newPagoId, { shouldDirty: true, shouldValidate: true });
+        clearErrors(['montoRecibidoInput', 'numeroDocumento']);
     };
 
     // Fijar pago directo con un billete (ej. el cliente entregó un billete de 50 o 100)
     const handlePayWithBill = (billValue: number) => {
-        setMontoRecibidoInput(billValue.toFixed(2));
+        setIsExactAmountSelected(false);
+        setValue('montoRecibidoInput', billValue.toFixed(2), { shouldDirty: true, shouldValidate: true });
+        clearErrors('montoRecibidoInput');
+        triggerAmountPulse();
     };
 
     // Sumar denominación (billete o moneda)
     const handleAddDenominacion = (valor: number) => {
-        const actual = parseFloat(montoRecibidoInput) || 0;
+        setIsExactAmountSelected(false);
+        const actual = parseFloat(effectiveMontoRecibidoInput) || 0;
         const nuevoMonto = actual === 0 ? valor : Number((actual + valor).toFixed(2));
-        setMontoRecibidoInput(nuevoMonto.toFixed(2));
+        setValue('montoRecibidoInput', nuevoMonto.toFixed(2), { shouldDirty: true, shouldValidate: true });
+        clearErrors('montoRecibidoInput');
+        triggerAmountPulse();
     };
 
     const handleSetExactAmount = () => {
-        setMontoRecibidoInput(totalFinal.toFixed(2));
+        setIsExactAmountSelected(true);
+        setValue('montoRecibidoInput', totalFinal.toFixed(2), { shouldDirty: true, shouldValidate: true });
+        clearErrors('montoRecibidoInput');
+        triggerAmountPulse();
     };
 
     const handleClearAmount = () => {
-        setMontoRecibidoInput('');
+        setIsExactAmountSelected(false);
+        setValue('montoRecibidoInput', '', { shouldDirty: true });
+        clearErrors('montoRecibidoInput');
     };
 
     // Consulta opcional DNI / RUC
@@ -426,21 +707,24 @@ export default function ModalCobrarVenta({
             return;
         }
         if (isDni && cleanDoc.length !== 8) {
+            setError('numeroDocumento', { message: 'El DNI debe tener 8 dígitos' });
             toast.error('El DNI debe tener 8 dígitos');
             return;
         }
         if (isRuc && cleanDoc.length !== 11) {
+            setError('numeroDocumento', { message: 'El RUC debe tener 11 dígitos' });
             toast.error('El RUC debe tener 11 dígitos');
             return;
         }
 
+        clearErrors('numeroDocumento');
         setIsSearchingDoc(true);
         try {
             if (isRuc) {
                 const res = await getRucBusiness(cleanDoc);
                 if (res?.ok && res.data) {
-                    setClienteNombre(res.data.name || '');
-                    setClienteDireccion(res.data.address?.trim() || '');
+                    setValue('clienteNombre', res.data.name || '', { shouldDirty: true });
+                    setValue('clienteDireccion', res.data.address?.trim() || '', { shouldDirty: true });
                     toast.success('Datos de RUC obtenidos correctamente');
                 } else {
                     toast.error(res?.msg || 'No se encontraron datos para el RUC ingresado');
@@ -449,7 +733,7 @@ export default function ModalCobrarVenta({
                 const res = await getInfoDocumento(selectedTipoDocId, cleanDoc);
                 if (res?.ok && res.data && 'nombres' in res.data) {
                     const nombreCompleto = `${res.data.nombres} ${res.data.apellidos}`.trim();
-                    setClienteNombre(nombreCompleto);
+                    setValue('clienteNombre', nombreCompleto, { shouldDirty: true });
                     toast.success('Datos de DNI obtenidos correctamente');
                 } else {
                     toast.error(res?.msg || 'No se pudo consultar el DNI; puedes ingresar el nombre manualmente');
@@ -498,13 +782,18 @@ export default function ModalCobrarVenta({
             numeroDocumento: isSinDoc ? '00000000' : numeroDocumento.trim() || '00000000',
             clienteNombre: clienteNombre.trim() || 'CLIENTE VARIOS',
             clienteDireccion: clienteDireccion.trim() || undefined,
+            clienteTelefono: clienteTelefono.trim() || undefined,
             items: cart,
+            subtotalBruto: montoDescuento > 0 ? total : undefined,
+            descuento: montoDescuento > 0 ? montoDescuento : undefined,
+            descuentoPorcentaje: montoDescuento > 0 ? descuentoPorcentaje : undefined,
             opGravada,
-            igv: igvTotal,
+            igv: igvCalculado,
             total: totalFinal,
             montoRecibido,
             vuelto,
             sucursal,
+            rucPrincipal,
             vendedorNombre,
             tipoPagoNombre: selectedTipoPago?.nombre || 'Efectivo',
             tipoPagoId: selectedTipoPago?.id,
@@ -522,9 +811,13 @@ export default function ModalCobrarVenta({
         numeroDocumento,
         clienteNombre,
         clienteDireccion,
+        clienteTelefono,
         cart,
+        total,
+        montoDescuento,
+        descuentoPorcentaje,
         opGravada,
-        igvTotal,
+        igvCalculado,
         totalFinal,
         isTarjeta,
         porcentajeRecargo,
@@ -532,57 +825,83 @@ export default function ModalCobrarVenta({
         montoRecibido,
         vuelto,
         sucursal,
+        rucPrincipal,
         vendedorNombre,
     ]);
 
-    // Confirmar el cobro y generar el ticket de venta
-    const handleConfirmarCobro = (e: React.FormEvent) => {
-        e.preventDefault();
+    // Confirmar el cobro ejecutando el Server Action vía React Hook Form handleSubmit
+    const onSubmitVenta = (formValues: CheckoutFormValues) => {
+        if (isSubmitting) return;
 
         if (cart.length === 0) {
             toast.error('El carrito está vacío');
             return;
         }
 
-        const isFactura = (selectedComprobante?.nombre || '').toLowerCase().includes('factura');
-
-        if (isFactura && (!numeroDocumento.trim() || (isRuc && numeroDocumento.trim().length !== 11))) {
-            toast.error('Para emitir Factura debes ingresar un número de RUC válido (11 dígitos)');
+        if (!isFaltaPagar && !selectedComprobante?.id) {
+            toast.error('Selecciona un tipo de comprobante válido');
             return;
         }
 
-        if (!isSinDoc && isDni && numeroDocumento.trim().length > 0 && numeroDocumento.trim().length !== 8) {
-            toast.error('El número de DNI debe contener 8 dígitos');
+        if (!selectedTipoPago?.id) {
+            setError('tipoPagoId', { message: 'Selecciona un método de pago válido' });
+            toast.error('Selecciona un método de pago válido');
+            return;
+        }
+
+        const cleanDoc = (formValues.numeroDocumento || '').trim();
+        const isFactura = !isFaltaPagar && (selectedComprobante?.nombre || '').toLowerCase().includes('factura');
+
+        if (isFactura && (!cleanDoc || (isRuc && cleanDoc.length !== 11))) {
+            const msg = 'Para emitir Factura debes ingresar un número de RUC válido (11 dígitos)';
+            setError('numeroDocumento', { message: msg });
+            toast.error(msg);
+            return;
+        }
+
+        if (!isSinDoc && isDni && cleanDoc.length > 0 && cleanDoc.length !== 8) {
+            const msg = 'El número de DNI debe contener 8 dígitos';
+            setError('numeroDocumento', { message: msg });
+            toast.error(msg);
             return;
         }
 
         if (!isFaltaPagar && (!hasEnteredAmount || montoRecibido < totalFinal)) {
-            toast.error(
-                !hasEnteredAmount
-                    ? 'Ingresa el monto recibido para registrar el cobro'
-                    : `El monto recibido (S/ ${montoRecibido.toFixed(2)}) es menor al total a cobrar (S/ ${totalFinal.toFixed(2)})`
-            );
+            const msg = !hasEnteredAmount
+                ? 'Ingresa el monto recibido para registrar el cobro'
+                : `El monto recibido (S/ ${montoRecibido.toFixed(2)}) es menor al total a cobrar (S/ ${totalFinal.toFixed(2)})`;
+            setError('montoRecibidoInput', { message: msg });
+            toast.error(msg);
             return;
         }
 
-        const ticketFinal: TicketGeneratedData = {
-            ...currentTicketData,
-            fechaEmision: new Date().toLocaleDateString('es-PE', {
-                day: '2-digit',
-                month: '2-digit',
-                year: 'numeric',
-            }),
-            horaEmision: new Date().toLocaleTimeString('es-PE', {
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-            }),
-        };
+        clearErrors();
+        submittedCartRef.current = [...cart];
 
-        setGeneratedTicket(ticketFinal);
-        setTicketSequence((prev) => prev + 1);
-        onConfirmSale(ticketFinal);
-        toast.success(`Cobro registrado • Comprobante ${ticketFinal.numeroTicket} generado`);
+        executeNewVenta({
+            sucursalId: sucursal.id,
+            cajaId,
+            tipoComprobanteId: isFaltaPagar ? null : selectedComprobante?.id ?? null,
+            tipoPagoId: selectedTipoPago.id,
+            tipoDocumentoId: isSinDoc ? null : selectedTipoDoc?.id ?? null,
+            numeroDocumento: isSinDoc ? '00000000' : cleanDoc || '00000000',
+            clienteNombre: (formValues.clienteNombre || '').trim() || 'CLIENTE VARIOS',
+            clienteDireccion: (formValues.clienteDireccion || '').trim() || undefined,
+            clienteTelefono: (formValues.clienteTelefono || '').trim() || undefined,
+            descuento: montoDescuento,
+            montoRecibido,
+            items: cart.map((item) => ({
+                productoId: item.productoId,
+                cantidad: item.cantidad,
+            })),
+        });
+    };
+
+    const onInvalidVenta = (formErrors: FieldErrors<CheckoutFormInput>) => {
+        const firstMsg = Object.values(formErrors).find((err) => typeof err?.message === 'string')?.message;
+        if (firstMsg) {
+            toast.error(firstMsg);
+        }
     };
 
     if (!isOpen) return null;
@@ -607,10 +926,18 @@ export default function ModalCobrarVenta({
                         <div>
                             <div className="flex items-center gap-2">
                                 <h2 id="checkout-modal-title" className="text-base sm:text-lg font-bold tracking-tight text-foreground">
-                                    {generatedTicket ? 'Comprobante Emitido' : 'Cobrar Venta y Emitir Comprobante'}
+                                    {generatedTicket
+                                        ? generatedSinComprobante
+                                            ? 'Venta Registrada (Pendiente de Pago)'
+                                            : 'Comprobante Emitido'
+                                        : isFaltaPagar
+                                            ? 'Registrar Venta Pendiente de Pago'
+                                            : 'Cobrar Venta y Emitir Comprobante'}
                                 </h2>
                                 <Badge variant="outline" className="font-mono text-[11px]">
-                                    {currentTicketData.numeroTicket}
+                                    {(generatedTicket && generatedSinComprobante) || (!generatedTicket && isFaltaPagar)
+                                        ? 'SIN COMPROBANTE'
+                                        : currentTicketData.numeroTicket}
                                 </Badge>
                             </div>
                             <p className="text-xs text-muted-foreground">
@@ -623,6 +950,7 @@ export default function ModalCobrarVenta({
                         type="button"
                         variant="ghost"
                         size="icon-xs"
+                        disabled={isSubmitting}
                         onClick={handleCloseModal}
                         className="size-8 rounded-md text-muted-foreground hover:text-foreground cursor-pointer"
                         aria-label="Cerrar ventana de cobro"
@@ -645,22 +973,34 @@ export default function ModalCobrarVenta({
                                         </div>
                                         <div className="space-y-1">
                                             <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 text-[11px]">
-                                                Venta Cobrada con Éxito
+                                                {generatedSinComprobante
+                                                    ? 'Venta Pendiente Registrada'
+                                                    : 'Venta Cobrada con Éxito'}
                                             </Badge>
                                             <h3 className="text-xl font-bold text-foreground">
-                                                {generatedTicket.tipoComprobanteSunat}
+                                                {generatedSinComprobante
+                                                    ? 'Venta Registrada sin Comprobante'
+                                                    : generatedTicket.tipoComprobanteSunat}
                                             </h3>
                                             <p className="text-xs text-muted-foreground">
-                                                Serie y correlativo: <strong className="font-mono text-foreground">{generatedTicket.numeroTicket}</strong> • Emitido el {generatedTicket.fechaEmision} a las {generatedTicket.horaEmision}
+                                                {generatedSinComprobante ? (
+                                                    <>
+                                                        Registrada el {generatedTicket.fechaEmision} a las {generatedTicket.horaEmision} • El comprobante se emitirá al completar el pago.
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        Serie y correlativo: <strong className="font-mono text-foreground">{generatedTicket.numeroTicket}</strong> • Emitido el {generatedTicket.fechaEmision} a las {generatedTicket.horaEmision}
+                                                    </>
+                                                )}
                                             </p>
                                         </div>
                                     </div>
 
-                                    {/* Resumen de Monto Cobrado y Vuelto */}
+                                    {/* Resumen de Monto Cobrado y Vuelto / Saldo Pendiente */}
                                     <div className="grid grid-cols-3 gap-3 rounded-xl border bg-card p-4">
                                         <div>
                                             <span className="text-[11px] font-medium text-muted-foreground block">
-                                                Total Cobrado
+                                                {generatedSinComprobante ? 'Total Venta' : 'Total Cobrado'}
                                             </span>
                                             <span className="text-lg font-extrabold font-mono text-foreground">
                                                 S/ {generatedTicket.total.toFixed(2)}
@@ -668,19 +1008,32 @@ export default function ModalCobrarVenta({
                                         </div>
                                         <div className="border-x px-3">
                                             <span className="text-[11px] font-medium text-muted-foreground block">
-                                                Monto Recibido
+                                                {generatedSinComprobante ? 'Adelanto Recibido' : 'Monto Recibido'}
                                             </span>
                                             <span className="text-lg font-bold font-mono text-foreground">
                                                 S/ {generatedTicket.montoRecibido.toFixed(2)}
                                             </span>
                                         </div>
                                         <div className="pl-1">
-                                            <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 block">
-                                                Vuelto a Entregar
-                                            </span>
-                                            <span className="text-xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
-                                                S/ {generatedTicket.vuelto.toFixed(2)}
-                                            </span>
+                                            {generatedSinComprobante ? (
+                                                <>
+                                                    <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 block">
+                                                        Saldo Pendiente
+                                                    </span>
+                                                    <span className="text-xl font-extrabold font-mono text-amber-600 dark:text-amber-400">
+                                                        S/ {generatedSaldoPendiente.toFixed(2)}
+                                                    </span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 block">
+                                                        Vuelto a Entregar
+                                                    </span>
+                                                    <span className="text-xl font-extrabold font-mono text-emerald-600 dark:text-emerald-400">
+                                                        S/ {generatedTicket.vuelto.toFixed(2)}
+                                                    </span>
+                                                </>
+                                            )}
                                         </div>
                                     </div>
 
@@ -690,45 +1043,124 @@ export default function ModalCobrarVenta({
                                             <span className="text-muted-foreground">Cliente:</span>
                                             <strong className="text-foreground font-semibold">{generatedTicket.clienteNombre}</strong>
                                         </div>
+                                        {generatedTicket.clienteTelefono && (
+                                            <div className="flex justify-between">
+                                                <span className="text-muted-foreground">Teléfono / WhatsApp:</span>
+                                                <span className="font-mono text-foreground">{generatedTicket.clienteTelefono}</span>
+                                            </div>
+                                        )}
+                                        {generatedTicket.clienteDireccion && (
+                                            <div className="flex justify-between gap-2">
+                                                <span className="text-muted-foreground shrink-0">Dirección:</span>
+                                                <span className="text-foreground text-right truncate">{generatedTicket.clienteDireccion}</span>
+                                            </div>
+                                        )}
                                         <div className="flex justify-between">
                                             <span className="text-muted-foreground">{generatedTicket.tipoDocumentoNombre}:</span>
                                             <span className="font-mono text-foreground">{generatedTicket.numeroDocumento}</span>
                                         </div>
                                         <div className="flex justify-between">
                                             <span className="text-muted-foreground">Comprobante:</span>
-                                            <span className="font-semibold text-foreground">{generatedTicket.tipoComprobanteNombre} ({generatedTicket.numeroTicket})</span>
+                                            <span className="font-semibold text-foreground">
+                                                {generatedSinComprobante
+                                                    ? 'Sin comprobante (Pendiente de pago)'
+                                                    : `${generatedTicket.tipoComprobanteNombre} (${generatedTicket.numeroTicket})`}
+                                            </span>
                                         </div>
                                         <div className="flex justify-between">
                                             <span className="text-muted-foreground">Método de Pago:</span>
                                             <strong className="text-foreground font-semibold uppercase">{generatedTicket.tipoPagoNombre || 'Efectivo'}</strong>
                                         </div>
+                                        {generatedTicket.descuento !== undefined && generatedTicket.descuento > 0 && (
+                                            <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                                                <span>Descuento Aplicado:</span>
+                                                <strong className="font-mono font-bold">
+                                                    - S/ {generatedTicket.descuento.toFixed(2)}
+                                                    {generatedTicket.descuentoPorcentaje ? ` (${generatedTicket.descuentoPorcentaje.toFixed(1)}%)` : ''}
+                                                </strong>
+                                            </div>
+                                        )}
                                     </div>
 
-                                    {/* Acciones principales del comprobante */}
-                                    <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                                        <Button
-                                            type="button"
-                                            size="lg"
-                                            onClick={() => downloadTicketImage(generatedTicket)}
-                                            className="flex-1 font-bold gap-2 cursor-pointer"
-                                        >
-                                            <DownloadIcon className="size-4" />
-                                            <span>Descargar Comprobante (Ticket)</span>
-                                        </Button>
-                                        <Button
-                                            type="button"
-                                            variant="outline"
-                                            size="lg"
-                                            onClick={() => printTicket(generatedTicket)}
-                                            className="gap-2 cursor-pointer"
-                                        >
-                                            <PrinterIcon className="size-4" />
-                                            <span>Imprimir Ticket</span>
-                                        </Button>
-                                    </div>
+                                    {/* Acciones principales del comprobante (solo cuando se emitió comprobante) */}
+                                    {!generatedSinComprobante && (
+                                        <div className="space-y-3 pt-1">
+                                            {/* Envío del Ticket / Boleta / Factura por WhatsApp */}
+                                            <div className="rounded-xl border border-emerald-500/30 bg-card p-3.5 space-y-2.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <Label
+                                                        htmlFor="input-whatsapp-post-venta"
+                                                        className="text-xs font-semibold flex items-center gap-1.5 text-foreground"
+                                                    >
+                                                        <MessageCircleIcon className="size-4 text-emerald-600 dark:text-emerald-400" />
+                                                        <span>Enviar {generatedTicket.tipoComprobanteNombre} por WhatsApp</span>
+                                                    </Label>
+                                                    <span className="text-[10px] text-muted-foreground font-mono">
+                                                        Perú (+51)
+                                                    </span>
+                                                </div>
+                                                <div className="flex flex-col sm:flex-row gap-2">
+                                                    <div className="relative flex-1">
+                                                        <PhoneIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground pointer-events-none" />
+                                                        <Input
+                                                            id="input-whatsapp-post-venta"
+                                                            type="tel"
+                                                            value={whatsappPhoneInput}
+                                                            onChange={(e) => setWhatsappPhoneInput(e.target.value)}
+                                                            placeholder="Ej: 987654321"
+                                                            maxLength={20}
+                                                            className="h-10 pl-8 font-mono text-xs"
+                                                        />
+                                                    </div>
+                                                    <Button
+                                                        type="button"
+                                                        disabled={!normalizeWhatsAppPhone(whatsappPhoneInput)}
+                                                        onClick={() => sendTicketWhatsApp(generatedTicket, whatsappPhoneInput)}
+                                                        className="h-10 gap-2 font-bold cursor-pointer bg-emerald-600 hover:bg-emerald-700 text-white shrink-0"
+                                                    >
+                                                        <MessageCircleIcon className="size-4" />
+                                                        <span>Enviar por WhatsApp</span>
+                                                    </Button>
+                                                </div>
+                                                <p className="text-[11px] text-muted-foreground">
+                                                    {normalizeWhatsAppPhone(whatsappPhoneInput)
+                                                        ? `Listo para enviar el comprobante ${generatedTicket.numeroTicket} al WhatsApp +${normalizeWhatsAppPhone(whatsappPhoneInput)}.`
+                                                        : 'Ingresa el número celular del cliente (9 dígitos) para habilitar el envío por WhatsApp.'}
+                                                </p>
+                                            </div>
+
+                                            <div className="flex flex-col sm:flex-row gap-2.5">
+                                                <Button
+                                                    type="button"
+                                                    size="lg"
+                                                    onClick={() => downloadTicketImage(generatedTicket)}
+                                                    className="flex-1 font-bold gap-2 cursor-pointer"
+                                                >
+                                                    <DownloadIcon className="size-4" />
+                                                    <span>Descargar Comprobante (Ticket)</span>
+                                                </Button>
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="lg"
+                                                    onClick={() => printTicket(generatedTicket)}
+                                                    className="gap-2 cursor-pointer"
+                                                >
+                                                    <PrinterIcon className="size-4" />
+                                                    <span>Imprimir Ticket</span>
+                                                </Button>
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
                             ) : (
-                                <form id="pos-checkout-form" onSubmit={handleConfirmarCobro} className="space-y-4">
+                                <form
+                                    id="pos-checkout-form"
+                                    onSubmit={(e) => {
+                                        void handleSubmit(onSubmitVenta, onInvalidVenta)(e);
+                                    }}
+                                    className="space-y-4"
+                                >
                                     {/* 1. Selección de Tipo de Comprobante y Datos del Cliente */}
                                     <div className="rounded-xl border bg-card p-4 space-y-3.5 shadow-2xs">
                                         <div className="flex items-center justify-between border-b pb-2.5">
@@ -739,7 +1171,13 @@ export default function ModalCobrarVenta({
                                                 </h3>
                                             </div>
                                             <span className="text-[11px] font-mono text-muted-foreground">
-                                                Serie: <strong className="text-foreground">{previewSerie}</strong>
+                                                {isFaltaPagar ? (
+                                                    <strong className="text-amber-700 dark:text-amber-400">Sin comprobante</strong>
+                                                ) : (
+                                                    <>
+                                                        Serie: <strong className="text-foreground">{previewSerie}</strong>
+                                                    </>
+                                                )}
                                             </span>
                                         </div>
 
@@ -750,18 +1188,32 @@ export default function ModalCobrarVenta({
                                                 <Label htmlFor="select-tipo-comprobante" className="text-xs font-semibold">
                                                     Tipo de Comprobante
                                                 </Label>
-                                                <select
-                                                    id="select-tipo-comprobante"
-                                                    value={selectedTipoComprobanteId}
-                                                    onChange={(e) => handleComprobanteChange(e.target.value)}
-                                                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
-                                                >
-                                                    {comprobantesCatalog.map((comp) => (
-                                                        <option key={comp.id} value={comp.id}>
-                                                            {comp.nombre} ({comp.serie})
-                                                        </option>
-                                                    ))}
-                                                </select>
+                                                <Controller
+                                                    control={control}
+                                                    name="tipoComprobanteId"
+                                                    render={({ field }) => (
+                                                        <select
+                                                            id="select-tipo-comprobante"
+                                                            disabled={isFaltaPagar}
+                                                            name={field.name}
+                                                            ref={field.ref}
+                                                            onBlur={field.onBlur}
+                                                            value={isFaltaPagar ? '' : (field.value ?? '')}
+                                                            onChange={(e) => handleComprobanteChange(e.target.value)}
+                                                            className="h-10 w-full rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                                                        >
+                                                            {isFaltaPagar ? (
+                                                                <option value="">No se emite comprobante (Falta pagar)</option>
+                                                            ) : (
+                                                                comprobantesCatalog.map((comp) => (
+                                                                    <option key={comp.id} value={comp.id}>
+                                                                        {comp.nombre} ({comp.serie})
+                                                                    </option>
+                                                                ))
+                                                            )}
+                                                        </select>
+                                                    )}
+                                                />
                                             </div>
 
                                             {/* Select: Tipo de Pago */}
@@ -782,18 +1234,32 @@ export default function ModalCobrarVenta({
                                                         </span>
                                                     )}
                                                 </div>
-                                                <select
-                                                    id="select-tipo-pago"
-                                                    value={selectedTipoPagoId}
-                                                    onChange={(e) => handleTipoPagoChange(e.target.value)}
-                                                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
-                                                >
-                                                    {pagosCatalog.map((pago) => (
-                                                        <option key={pago.id} value={pago.id}>
-                                                            {pago.nombre}
-                                                        </option>
-                                                    ))}
-                                                </select>
+                                                <Controller
+                                                    control={control}
+                                                    name="tipoPagoId"
+                                                    render={({ field }) => (
+                                                        <select
+                                                            id="select-tipo-pago"
+                                                            name={field.name}
+                                                            ref={field.ref}
+                                                            onBlur={field.onBlur}
+                                                            value={field.value ?? ''}
+                                                            onChange={(e) => handleTipoPagoChange(e.target.value)}
+                                                            className="h-10 w-full rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+                                                        >
+                                                            {pagosCatalog.map((pago) => (
+                                                                <option key={pago.id} value={pago.id}>
+                                                                    {pago.nombre}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    )}
+                                                />
+                                                {errors.tipoPagoId?.message && (
+                                                    <p className="text-[11px] text-destructive font-medium">
+                                                        {errors.tipoPagoId.message}
+                                                    </p>
+                                                )}
                                             </div>
                                         </div>
 
@@ -807,7 +1273,7 @@ export default function ModalCobrarVenta({
                                                     </span>
                                                 </div>
                                                 <div className="flex items-center gap-2 font-mono text-xs">
-                                                    <span className="text-muted-foreground line-through text-[11px]">S/ {total.toFixed(2)}</span>
+                                                    <span className="text-muted-foreground line-through text-[11px]">S/ {subtotalNeto.toFixed(2)}</span>
                                                     <span className="font-bold text-amber-800 dark:text-amber-300">+S/ {montoRecargo.toFixed(2)}</span>
                                                     <span className="font-extrabold text-foreground">S/ {totalFinal.toFixed(2)}</span>
                                                 </div>
@@ -821,21 +1287,31 @@ export default function ModalCobrarVenta({
                                                 <Label htmlFor="select-tipo-documento" className="text-xs font-semibold">
                                                     Tipo de Documento del Cliente
                                                 </Label>
-                                                <select
-                                                    id="select-tipo-documento"
-                                                    value={selectedTipoDocId}
-                                                    onChange={(e) => {
-                                                        setSelectedTipoDocId(e.target.value);
-                                                        setNumeroDocumento('');
-                                                    }}
-                                                    className="h-10 w-full rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
-                                                >
-                                                    {documentosCatalog.map((doc) => (
-                                                        <option key={doc.id} value={doc.id}>
-                                                            {doc.nombre}
-                                                        </option>
-                                                    ))}
-                                                </select>
+                                                <Controller
+                                                    control={control}
+                                                    name="tipoDocumentoId"
+                                                    render={({ field }) => (
+                                                        <select
+                                                            id="select-tipo-documento"
+                                                            name={field.name}
+                                                            ref={field.ref}
+                                                            onBlur={field.onBlur}
+                                                            value={field.value ?? ''}
+                                                            onChange={(e) => {
+                                                                field.onChange(e.target.value);
+                                                                setValue('numeroDocumento', '', { shouldDirty: true });
+                                                                clearErrors('numeroDocumento');
+                                                            }}
+                                                            className="h-10 w-full rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary cursor-pointer"
+                                                        >
+                                                            {documentosCatalog.map((doc) => (
+                                                                <option key={doc.id} value={doc.id}>
+                                                                    {doc.nombre}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    )}
+                                                />
                                             </div>
 
                                             {/* Input: Número de Documento del Cliente + Botón Consultar */}
@@ -844,28 +1320,38 @@ export default function ModalCobrarVenta({
                                                     N° de Documento ({selectedTipoDoc?.nombre || 'Cliente'})
                                                 </Label>
                                                 <div className="flex gap-1.5">
-                                                    <Input
-                                                        id="input-numero-documento"
-                                                        type="text"
-                                                        disabled={isSinDoc}
-                                                        maxLength={isRuc ? 11 : isDni ? 8 : 20}
-                                                        value={numeroDocumento}
-                                                        onChange={(e) => {
-                                                            const val = isDni || isRuc
-                                                                ? e.target.value.replace(/\D/g, '')
-                                                                : e.target.value;
-                                                            setNumeroDocumento(val);
-                                                        }}
-                                                        placeholder={
-                                                            isSinDoc
-                                                                ? 'Sin documento (00000000)'
-                                                                : isRuc
-                                                                    ? 'Ej: 20601234567 (11 dígitos)'
-                                                                    : isDni
-                                                                        ? 'Ej: 71234567 (8 dígitos)'
-                                                                        : 'Ingrese número de documento'
-                                                        }
-                                                        className="h-10 font-mono text-xs"
+                                                    <Controller
+                                                        control={control}
+                                                        name="numeroDocumento"
+                                                        render={({ field }) => (
+                                                            <Input
+                                                                id="input-numero-documento"
+                                                                type="text"
+                                                                disabled={isSinDoc}
+                                                                maxLength={isRuc ? 11 : isDni ? 8 : 20}
+                                                                name={field.name}
+                                                                ref={field.ref}
+                                                                onBlur={field.onBlur}
+                                                                value={field.value ?? ''}
+                                                                onChange={(e) => {
+                                                                    const val = isDni || isRuc
+                                                                        ? e.target.value.replace(/\D/g, '')
+                                                                        : e.target.value;
+                                                                    field.onChange(val);
+                                                                    clearErrors('numeroDocumento');
+                                                                }}
+                                                                placeholder={
+                                                                    isSinDoc
+                                                                        ? 'Sin documento (00000000)'
+                                                                        : isRuc
+                                                                            ? 'Ej: 20601234567 (11 dígitos)'
+                                                                            : isDni
+                                                                                ? 'Ej: 71234567 (8 dígitos)'
+                                                                                : 'Ingrese número de documento'
+                                                                }
+                                                                className="h-10 font-mono text-xs"
+                                                            />
+                                                        )}
                                                     />
                                                     {(isDni || isRuc) && (
                                                         <Button
@@ -885,38 +1371,123 @@ export default function ModalCobrarVenta({
                                                         </Button>
                                                     )}
                                                 </div>
+                                                {errors.numeroDocumento?.message && (
+                                                    <p className="text-[11px] text-destructive font-medium">
+                                                        {errors.numeroDocumento.message}
+                                                    </p>
+                                                )}
                                             </div>
                                         </div>
 
-                                        {/* Fila 3: Input: Nombre o Razón Social del Cliente */}
+                                        {/* Fila 3: Nombre / Razón Social y Teléfono / WhatsApp del Cliente */}
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                                            <div className="space-y-1.5">
+                                                <Label htmlFor="input-nombre-cliente" className="text-xs font-semibold">
+                                                    Nombre o Razón Social (Opcional)
+                                                </Label>
+                                                <div className="relative">
+                                                    <UserIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground pointer-events-none" />
+                                                    <Input
+                                                        id="input-nombre-cliente"
+                                                        type="text"
+                                                        {...register('clienteNombre')}
+                                                        placeholder="Cliente Varios / Público General"
+                                                        className="h-10 pl-8 text-xs"
+                                                    />
+                                                </div>
+                                                {errors.clienteNombre?.message && (
+                                                    <p className="text-[11px] text-destructive font-medium">
+                                                        {errors.clienteNombre.message}
+                                                    </p>
+                                                )}
+                                            </div>
+
+                                            <div className="space-y-1.5">
+                                                <Label htmlFor="input-telefono-cliente" className="text-xs font-semibold flex items-center gap-1.5">
+                                                    <MessageCircleIcon className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+                                                    <span>Teléfono / WhatsApp (Opcional)</span>
+                                                </Label>
+                                                <div className="relative">
+                                                    <PhoneIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground pointer-events-none" />
+                                                    <Input
+                                                        id="input-telefono-cliente"
+                                                        type="tel"
+                                                        maxLength={20}
+                                                        {...register('clienteTelefono')}
+                                                        placeholder="Ej: 987654321 (para enviar ticket)"
+                                                        className="h-10 pl-8 font-mono text-xs"
+                                                    />
+                                                </div>
+                                                {errors.clienteTelefono?.message && (
+                                                    <p className="text-[11px] text-destructive font-medium">
+                                                        {errors.clienteTelefono.message}
+                                                    </p>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        {/* Fila 4: Dirección del Cliente (Opcional) */}
                                         <div className="space-y-1.5">
-                                            <Label htmlFor="input-nombre-cliente" className="text-xs font-semibold">
-                                                Nombre o Razón Social (Opcional)
+                                            <Label htmlFor="input-direccion-cliente" className="text-xs font-semibold flex items-center gap-1.5">
+                                                <MapPinIcon className="size-3.5 text-primary" />
+                                                <span>Dirección del Cliente (Opcional)</span>
                                             </Label>
                                             <div className="relative">
-                                                <UserIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground pointer-events-none" />
+                                                <MapPinIcon className="absolute left-3 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground pointer-events-none" />
                                                 <Input
-                                                    id="input-nombre-cliente"
+                                                    id="input-direccion-cliente"
                                                     type="text"
-                                                    value={clienteNombre}
-                                                    onChange={(e) => setClienteNombre(e.target.value)}
-                                                    placeholder="Cliente Varios / Público General"
+                                                    maxLength={300}
+                                                    {...register('clienteDireccion')}
+                                                    placeholder="Ej: Av. Principal 123, Distrito"
                                                     className="h-10 pl-8 text-xs"
                                                 />
                                             </div>
+                                            {errors.clienteDireccion?.message && (
+                                                <p className="text-[11px] text-destructive font-medium">
+                                                    {errors.clienteDireccion.message}
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
 
                                     {/* 2. Sección de Cobro, Liquidación y Botonera Rápida (Soles - Perú) */}
                                     <div className="rounded-xl border bg-card p-4 space-y-4 shadow-2xs">
-                                        <div className="flex items-center justify-between border-b pb-2.5">
+                                        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
                                             <div className="flex items-center gap-2">
                                                 <CoinsIcon className="size-4 text-primary" />
                                                 <h3 className="text-xs font-bold uppercase tracking-wider text-foreground">
                                                     2. Liquidación y Cobro en Caja
                                                 </h3>
                                             </div>
-                                            <div className="flex items-center gap-1.5">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                {/* Botón colapsable de Descuento */}
+                                                <Button
+                                                    type="button"
+                                                    variant="outline"
+                                                    size="xs"
+                                                    onClick={() => setIsDiscountOpen((prev) => !prev)}
+                                                    className={`h-7 text-[11px] gap-1 cursor-pointer font-semibold transition-colors ${
+                                                        montoDescuento > 0
+                                                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                                                            : isDiscountOpen
+                                                                ? 'border-primary/40 bg-primary/10 text-primary'
+                                                                : ''
+                                                    }`}
+                                                >
+                                                    <TagIcon className="size-3" />
+                                                    <span>
+                                                        {montoDescuento > 0
+                                                            ? `−S/ ${montoDescuento.toFixed(2)} (${descuentoPorcentaje.toFixed(1)}%)`
+                                                            : 'Descuento'}
+                                                    </span>
+                                                    {isDiscountOpen ? (
+                                                        <ChevronUpIcon className="size-3 opacity-70" />
+                                                    ) : (
+                                                        <ChevronDownIcon className="size-3 opacity-70" />
+                                                    )}
+                                                </Button>
+
                                                 <Button
                                                     type="button"
                                                     variant="outline"
@@ -941,28 +1512,218 @@ export default function ModalCobrarVenta({
                                             </div>
                                         </div>
 
+                                        {/* Panel Colapsable de Descuento Inteligente (3 Modos + Redondeo Dinámico) */}
+                                        {isDiscountOpen && (
+                                            <div
+                                                className={`rounded-xl border p-3.5 space-y-3 transition-colors animate-in fade-in slide-in-from-top-1 duration-150 ${
+                                                    montoDescuento > 0
+                                                        ? 'border-emerald-500/35 bg-emerald-500/5'
+                                                        : 'border-border bg-muted/25'
+                                                }`}
+                                            >
+                                                {/* Cabecera del panel y selector de 3 modos */}
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                                    <div className="flex items-center gap-2">
+                                                        <TagIcon className="size-3.5 text-primary shrink-0" />
+                                                        <span className="text-xs font-bold text-foreground">
+                                                            Aplicar Descuento
+                                                        </span>
+                                                    </div>
+
+                                                    {/* Selector segmentado de modo: % | S/ | Precio final */}
+                                                    <div className="inline-flex rounded-lg border bg-background p-0.5 self-start sm:self-auto">
+                                                        {(
+                                                            [
+                                                                { id: 'percent', label: '% Porcentaje' },
+                                                                { id: 'amount', label: 'S/ Monto' },
+                                                                { id: 'finalPrice', label: 'Precio final' },
+                                                            ] as const
+                                                        ).map((tab) => (
+                                                            <button
+                                                                key={tab.id}
+                                                                type="button"
+                                                                onClick={() => handleSwitchDiscountMode(tab.id)}
+                                                                className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                                                                    discountMode === tab.id
+                                                                        ? 'bg-primary text-primary-foreground shadow-2xs'
+                                                                        : 'text-muted-foreground hover:text-foreground'
+                                                                }`}
+                                                            >
+                                                                {tab.label}
+                                                            </button>
+                                                        ))}
+                                                    </div>
+                                                </div>
+
+                                                {/* Atajos inteligentes de 1 clic: Redondeo dinámico + % rápidos */}
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    {smartRoundingSuggestions.map((sug) => {
+                                                        const isSelected =
+                                                            discountMode === 'finalPrice' &&
+                                                            Math.abs(subtotalNeto - sug.targetPrice) < 0.005;
+                                                        return (
+                                                            <button
+                                                                key={sug.targetPrice}
+                                                                type="button"
+                                                                onClick={() => handleApplyRoundingPreset(sug.targetPrice)}
+                                                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-all cursor-pointer active:scale-95 ${
+                                                                    isSelected
+                                                                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+                                                                        : 'border-border bg-background hover:border-primary/50 text-foreground'
+                                                                }`}
+                                                            >
+                                                                <SparklesIcon className="size-3 text-primary shrink-0" />
+                                                                <span>{sug.label}</span>
+                                                                <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">
+                                                                    −S/ {sug.ahorro.toFixed(2)}
+                                                                </span>
+                                                            </button>
+                                                        );
+                                                    })}
+
+                                                    {[5, 10, 15].map((pct) => {
+                                                        const isSelected =
+                                                            discountMode === 'percent' &&
+                                                            Number(discountInput) === pct;
+                                                        return (
+                                                            <button
+                                                                key={pct}
+                                                                type="button"
+                                                                onClick={() => handleApplyPercentPreset(pct)}
+                                                                title={`Aplicar ${pct}% de descuento`}
+                                                                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-mono font-bold transition-all cursor-pointer active:scale-95 ${
+                                                                    isSelected
+                                                                        ? 'border-primary bg-primary/15 text-primary'
+                                                                        : 'border-border bg-background hover:border-primary/50 text-foreground'
+                                                                }`}
+                                                            >
+                                                                <PercentIcon className="size-2.5 text-primary" />
+                                                                <span>{pct}%</span>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+
+                                                {/* Input numérico + Resumen en vivo + Quitar */}
+                                                <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                                                    <div className="relative flex-1 max-w-52">
+                                                        {discountMode !== 'percent' && (
+                                                            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs font-bold font-mono text-muted-foreground pointer-events-none">
+                                                                S/
+                                                            </span>
+                                                        )}
+                                                        <Controller
+                                                            control={control}
+                                                            name="discountInput"
+                                                            render={({ field }) => (
+                                                                <Input
+                                                                    id="input-descuento-pos"
+                                                                    type="number"
+                                                                    step={discountMode === 'percent' ? '0.5' : '0.10'}
+                                                                    min="0"
+                                                                    max={discountMode === 'percent' ? 100 : total}
+                                                                    name={field.name}
+                                                                    ref={field.ref}
+                                                                    onBlur={field.onBlur}
+                                                                    value={field.value ?? ''}
+                                                                    onChange={(e) => field.onChange(e.target.value)}
+                                                                    placeholder={
+                                                                        discountMode === 'percent'
+                                                                            ? 'Ej: 10'
+                                                                            : discountMode === 'amount'
+                                                                                ? 'Ej: 5.00'
+                                                                                : `Dejar en (ej: ${Math.max(0, Math.floor(total)).toFixed(2)})`
+                                                                    }
+                                                                    className={`h-9 font-mono text-xs font-bold bg-background ${
+                                                                        discountMode === 'percent' ? 'pr-8' : 'pl-8'
+                                                                    }`}
+                                                                />
+                                                            )}
+                                                        />
+                                                        {discountMode === 'percent' && (
+                                                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold font-mono text-muted-foreground pointer-events-none">
+                                                                %
+                                                            </span>
+                                                        )}
+                                                    </div>
+
+                                                    {/* Equivalencia en tiempo real */}
+                                                    <div className="flex-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                                        {montoDescuento > 0 ? (
+                                                            <div className="flex flex-wrap items-center gap-2 font-mono">
+                                                                <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                                                                    Ahorro: −S/ {montoDescuento.toFixed(2)} ({descuentoPorcentaje.toFixed(1)}%)
+                                                                </span>
+                                                                <span className="text-muted-foreground">→</span>
+                                                                <span className="font-extrabold text-foreground">
+                                                                    Neto: S/ {subtotalNeto.toFixed(2)}
+                                                                </span>
+                                                            </div>
+                                                        ) : (
+                                                            <span className="text-[11px] text-muted-foreground">
+                                                                {discountMode === 'finalPrice'
+                                                                    ? `Ingresa un monto menor a S/ ${total.toFixed(2)} para fijar el precio final.`
+                                                                    : 'Selecciona un atajo o escribe el descuento a aplicar.'}
+                                                            </span>
+                                                        )}
+
+                                                        {discountInput.trim() !== '' && (
+                                                            <Button
+                                                                type="button"
+                                                                variant="ghost"
+                                                                size="xs"
+                                                                onClick={handleClearDiscount}
+                                                                className="h-7 text-[11px] text-muted-foreground hover:text-destructive gap-1 cursor-pointer"
+                                                            >
+                                                                <XIcon className="size-3" />
+                                                                <span>Quitar</span>
+                                                            </Button>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        )}
+
                                         {/* Panel de Métricas: Total a Cobrar, Monto Recibido y Vuelto */}
                                         <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-stretch">
                                             {/* Total a Cobrar */}
                                             <div className="sm:col-span-4 rounded-xl border bg-muted/30 p-3.5 flex flex-col justify-between">
-                                                <div className="flex items-center justify-between">
+                                                <div className="flex items-center justify-between gap-1">
                                                     <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
                                                         Total a Cobrar
                                                     </span>
-                                                    {isTarjeta && (
-                                                        <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded">
-                                                            +{(porcentajeRecargo * 100).toFixed(0)}%
-                                                        </span>
-                                                    )}
+                                                    <div className="flex items-center gap-1">
+                                                        {montoDescuento > 0 && (
+                                                            <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 px-1.5 py-0.5 rounded font-mono">
+                                                                −{descuentoPorcentaje.toFixed(0)}%
+                                                            </span>
+                                                        )}
+                                                        {isTarjeta && (
+                                                            <span className="text-[10px] font-bold text-amber-700 dark:text-amber-300 bg-amber-500/15 px-1.5 py-0.5 rounded">
+                                                                +{(porcentajeRecargo * 100).toFixed(0)}%
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </div>
                                                 <div className="my-1.5">
+                                                    {montoDescuento > 0 && (
+                                                        <span className="text-xs font-mono text-muted-foreground line-through block leading-none mb-0.5">
+                                                            S/ {total.toFixed(2)}
+                                                        </span>
+                                                    )}
                                                     <span className="text-2xl sm:text-3xl font-black font-mono tracking-tight text-foreground">
                                                         S/ {totalFinal.toFixed(2)}
                                                     </span>
                                                 </div>
                                                 <div className="text-[10px] text-muted-foreground font-mono">
-                                                    {isTarjeta ? (
-                                                        <span>Base: S/ {total.toFixed(2)} | Rec.: +S/ {montoRecargo.toFixed(2)}</span>
+                                                    {montoDescuento > 0 && isTarjeta ? (
+                                                        <span>Desc: −S/ {montoDescuento.toFixed(2)} | Rec: +S/ {montoRecargo.toFixed(2)}</span>
+                                                    ) : montoDescuento > 0 ? (
+                                                        <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                                            Ahorro: −S/ {montoDescuento.toFixed(2)}
+                                                        </span>
+                                                    ) : isTarjeta ? (
+                                                        <span>Base: S/ {subtotalNeto.toFixed(2)} | Rec.: +S/ {montoRecargo.toFixed(2)}</span>
                                                     ) : (
                                                         <span>{cart.reduce((a, b) => a + b.cantidad, 0)} {cart.reduce((a, b) => a + b.cantidad, 0) === 1 ? 'producto' : 'productos'}</span>
                                                     )}
@@ -971,13 +1732,12 @@ export default function ModalCobrarVenta({
 
                                             {/* Input Monto Recibido con efecto visual de pulso luminoso suave (sin vibración) */}
                                             <div
-                                                className={`sm:col-span-4 rounded-xl border-2 p-3.5 flex flex-col justify-between transition-all duration-300 ease-out shadow-2xs ${
-                                                    isFullyPaid
-                                                        ? 'border-emerald-500/70 bg-emerald-500/5 ring-4 ring-emerald-500/20'
-                                                        : isPulsing
-                                                            ? 'border-primary ring-4 ring-primary/25 bg-primary/5 scale-[1.01]'
-                                                            : 'border-primary/40 bg-background ring-0'
-                                                }`}
+                                                className={`sm:col-span-4 rounded-xl border-2 p-3.5 flex flex-col justify-between transition-all duration-300 ease-out shadow-2xs ${isFullyPaid
+                                                    ? 'border-emerald-500/70 bg-emerald-500/5 ring-4 ring-emerald-500/20'
+                                                    : isPulsing
+                                                        ? 'border-primary ring-4 ring-primary/25 bg-primary/5 scale-[1.01]'
+                                                        : 'border-primary/40 bg-background ring-0'
+                                                    }`}
                                             >
                                                 <div className="flex items-center justify-between">
                                                     <Label htmlFor="input-monto-recibido" className="text-[11px] font-bold uppercase tracking-wider text-primary">
@@ -997,35 +1757,54 @@ export default function ModalCobrarVenta({
                                                     <span className={`absolute left-3 top-1/2 -translate-y-1/2 text-base font-extrabold font-mono transition-colors duration-200 ${isFullyPaid ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}`}>
                                                         S/
                                                     </span>
-                                                    <Input
-                                                        id="input-monto-recibido"
-                                                        type="number"
-                                                        step="0.10"
-                                                        min="0"
-                                                        value={montoRecibidoInput}
-                                                        onChange={(e) => setMontoRecibidoInput(e.target.value)}
-                                                        placeholder="0.00"
-                                                        className="pl-9 h-11 text-xl sm:text-2xl font-black font-mono border-0 bg-transparent focus-visible:ring-0 rounded-lg transition-transform duration-150"
+                                                    <Controller
+                                                        control={control}
+                                                        name="montoRecibidoInput"
+                                                        render={({ field }) => (
+                                                            <Input
+                                                                id="input-monto-recibido"
+                                                                type="number"
+                                                                step="0.10"
+                                                                min="0"
+                                                                name={field.name}
+                                                                ref={field.ref}
+                                                                onBlur={field.onBlur}
+                                                                value={effectiveMontoRecibidoInput}
+                                                                onChange={(e) => {
+                                                                    setIsExactAmountSelected(false);
+                                                                    field.onChange(e.target.value);
+                                                                    clearErrors('montoRecibidoInput');
+                                                                    if (e.target.value.trim()) triggerAmountPulse();
+                                                                }}
+                                                                placeholder="0.00"
+                                                                className="pl-9 h-11 text-xl sm:text-2xl font-black font-mono border-0 bg-transparent focus-visible:ring-0 rounded-lg transition-transform duration-150"
+                                                            />
+                                                        )}
                                                     />
                                                 </div>
                                                 <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-                                                    <span>{isEfectivo ? 'Ingresa monto o pulsa billetes' : 'Importe recibido'}</span>
+                                                    {errors.montoRecibidoInput?.message ? (
+                                                        <span className="text-destructive font-medium">
+                                                            {errors.montoRecibidoInput.message}
+                                                        </span>
+                                                    ) : (
+                                                        <span>{isEfectivo ? 'Ingresa monto o pulsa billetes' : 'Importe recibido'}</span>
+                                                    )}
                                                 </div>
                                             </div>
 
                                             {/* Vuelto / Saldo Pendiente */}
                                             <div
-                                                className={`sm:col-span-4 rounded-xl border p-3.5 flex flex-col justify-between transition-colors ${
-                                                    !hasEnteredAmount
-                                                        ? 'bg-muted/30 border-border text-foreground'
-                                                        : faltante > 0
-                                                            ? isFaltaPagar
-                                                                ? 'bg-amber-500/10 border-amber-500/30 text-amber-900 dark:text-amber-200'
-                                                                : 'bg-destructive/10 border-destructive/30 text-destructive'
-                                                            : vuelto > 0
-                                                                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
-                                                                : 'bg-muted/30 border-border text-foreground'
-                                                }`}
+                                                className={`sm:col-span-4 rounded-xl border p-3.5 flex flex-col justify-between transition-colors ${!hasEnteredAmount
+                                                    ? 'bg-muted/30 border-border text-foreground'
+                                                    : faltante > 0
+                                                        ? isFaltaPagar
+                                                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-900 dark:text-amber-200'
+                                                            : 'bg-destructive/10 border-destructive/30 text-destructive'
+                                                        : vuelto > 0
+                                                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-900 dark:text-emerald-200'
+                                                            : 'bg-muted/30 border-border text-foreground'
+                                                    }`}
                                             >
                                                 <div className="flex items-center justify-between">
                                                     <span className="text-[11px] font-bold uppercase tracking-wider">
@@ -1045,17 +1824,16 @@ export default function ModalCobrarVenta({
                                                 </div>
                                                 <div className="my-1.5">
                                                     <span
-                                                        className={`text-2xl sm:text-3xl font-black font-mono tracking-tight ${
-                                                            !hasEnteredAmount
-                                                                ? 'text-muted-foreground opacity-50'
-                                                                : faltante > 0
-                                                                    ? isFaltaPagar
-                                                                        ? 'text-amber-700 dark:text-amber-400'
-                                                                        : 'text-destructive'
-                                                                    : vuelto > 0
-                                                                        ? 'text-emerald-600 dark:text-emerald-400'
-                                                                        : 'text-muted-foreground'
-                                                        }`}
+                                                        className={`text-2xl sm:text-3xl font-black font-mono tracking-tight ${!hasEnteredAmount
+                                                            ? 'text-muted-foreground opacity-50'
+                                                            : faltante > 0
+                                                                ? isFaltaPagar
+                                                                    ? 'text-amber-700 dark:text-amber-400'
+                                                                    : 'text-destructive'
+                                                                : vuelto > 0
+                                                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                                                    : 'text-muted-foreground'
+                                                            }`}
                                                     >
                                                         S/ {(hasEnteredAmount ? (faltante > 0 ? faltante : vuelto) : 0).toFixed(2)}
                                                     </span>
@@ -1231,8 +2009,69 @@ export default function ModalCobrarVenta({
                             )}
                         </div>
 
-                        {/* Columna Derecha (5 cols): Componente Modular de Vista Previa y Descarga/Impresión del Ticket */}
-                        <TicketVenta ticketData={currentTicketData} className="lg:col-span-5" />
+                        {/* Columna Derecha (5 cols): Vista Previa del Ticket o Resumen sin Comprobante */}
+                        {(generatedTicket && generatedSinComprobante) || (!generatedTicket && isFaltaPagar) ? (
+                            <div className="lg:col-span-5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-5 space-y-4">
+                                <div className="flex items-start gap-3">
+                                    <div className="rounded-lg bg-amber-500/15 p-2.5 text-amber-700 dark:text-amber-400 shrink-0">
+                                        <FileTextIcon className="size-5" />
+                                    </div>
+                                    <div className="space-y-1">
+                                        <Badge className="bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-500/30 text-[10px] uppercase">
+                                            Sin Comprobante
+                                        </Badge>
+                                        <h3 className="text-sm font-bold text-foreground">
+                                            Venta al Crédito / Pendiente de Pago
+                                        </h3>
+                                        <p className="text-xs text-muted-foreground leading-relaxed">
+                                            Al seleccionar <strong>{currentTicketData.tipoPagoNombre || 'Falta pagar'}</strong>, se registra la venta y se descuenta el stock, pero <strong>no se genera ningún comprobante ni se consume correlativo</strong>.
+                                        </p>
+                                    </div>
+                                </div>
+
+                                <div className="rounded-lg border bg-card p-3.5 space-y-2 text-xs">
+                                    <div className="font-bold text-[11px] uppercase tracking-wider text-muted-foreground border-b pb-1.5">
+                                        Detalle de Productos ({currentTicketData.items.reduce((a, b) => a + b.cantidad, 0)})
+                                    </div>
+                                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                                        {currentTicketData.items.map((item) => (
+                                            <div key={item.stockId} className="flex items-center justify-between gap-2 text-[11px]">
+                                                <span className="truncate text-foreground">
+                                                    <strong className="font-mono">{item.cantidad}x</strong> {item.name}
+                                                </span>
+                                                <span className="font-mono font-semibold shrink-0">
+                                                    S/ {(item.precio * item.cantidad).toFixed(2)}
+                                                </span>
+                                            </div>
+                                        ))}
+                                    </div>
+                                    <div className="border-t pt-2 space-y-1 font-mono">
+                                        {currentTicketData.descuento !== undefined && currentTicketData.descuento > 0 && (
+                                            <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                                                <span>Descuento:</span>
+                                                <span>- S/ {currentTicketData.descuento.toFixed(2)}</span>
+                                            </div>
+                                        )}
+                                        <div className="flex justify-between font-bold text-foreground">
+                                            <span>Total Venta:</span>
+                                            <span>S/ {currentTicketData.total.toFixed(2)}</span>
+                                        </div>
+                                        <div className="flex justify-between text-muted-foreground">
+                                            <span>Adelanto:</span>
+                                            <span>S/ {currentTicketData.montoRecibido.toFixed(2)}</span>
+                                        </div>
+                                        <div className="flex justify-between font-extrabold text-amber-700 dark:text-amber-400 pt-1 border-t">
+                                            <span>Saldo Pendiente:</span>
+                                            <span>
+                                                S/ {(generatedTicket ? generatedSaldoPendiente : faltante).toFixed(2)}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        ) : (
+                            <TicketVenta ticketData={currentTicketData} className="lg:col-span-5" />
+                        )}
                     </div>
                 </div>
 
@@ -1241,22 +2080,32 @@ export default function ModalCobrarVenta({
                     <div className="text-xs text-muted-foreground flex items-center gap-2">
                         <ShoppingBagIcon className="size-4 text-primary" />
                         <span>
-                            Comprobante: <strong className="text-foreground">{currentTicketData.tipoComprobanteNombre}</strong> ({currentTicketData.numeroTicket})
+                            {(generatedTicket && generatedSinComprobante) || (!generatedTicket && isFaltaPagar) ? (
+                                <>
+                                    Comprobante: <strong className="text-amber-700 dark:text-amber-400">No se emitirá (Pendiente de pago)</strong>
+                                </>
+                            ) : (
+                                <>
+                                    Comprobante: <strong className="text-foreground">{currentTicketData.tipoComprobanteNombre}</strong> ({currentTicketData.numeroTicket})
+                                </>
+                            )}
                         </span>
                     </div>
 
                     <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
                         {generatedTicket ? (
                             <>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    onClick={() => downloadTicketImage(generatedTicket)}
-                                    className="gap-1.5 cursor-pointer"
-                                >
-                                    <DownloadIcon className="size-4" />
-                                    <span>Descargar Ticket</span>
-                                </Button>
+                                {!generatedSinComprobante && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        onClick={() => downloadTicketImage(generatedTicket)}
+                                        className="gap-1.5 cursor-pointer"
+                                    >
+                                        <DownloadIcon className="size-4" />
+                                        <span>Descargar Ticket</span>
+                                    </Button>
+                                )}
                                 <Button
                                     type="button"
                                     onClick={handleCloseModal}
@@ -1271,6 +2120,7 @@ export default function ModalCobrarVenta({
                                 <Button
                                     type="button"
                                     variant="outline"
+                                    disabled={isSubmitting}
                                     onClick={handleCloseModal}
                                     className="cursor-pointer"
                                 >
@@ -1279,13 +2129,22 @@ export default function ModalCobrarVenta({
                                 <Button
                                     type="submit"
                                     form="pos-checkout-form"
-                                    disabled={cart.length === 0 || (!isFaltaPagar && (!hasEnteredAmount || montoRecibido < totalFinal))}
+                                    disabled={isSubmitting || cart.length === 0 || (!isFaltaPagar && (!hasEnteredAmount || montoRecibido < totalFinal))}
                                     className="gap-2 font-bold cursor-pointer min-w-52"
                                 >
-                                    <CoinsIcon className="size-4" />
-                                    <span>
-                                        Confirmar Cobro ({selectedTipoPago?.nombre || 'Efectivo'} - S/ {totalFinal.toFixed(2)})
-                                    </span>
+                                    {isSubmitting ? (
+                                        <>
+                                            <Loader2Icon className="size-4 animate-spin" />
+                                            <span>Registrando venta...</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <CoinsIcon className="size-4" />
+                                            <span>
+                                                Confirmar Cobro ({selectedTipoPago?.nombre || 'Efectivo'} - S/ {totalFinal.toFixed(2)})
+                                            </span>
+                                        </>
+                                    )}
                                 </Button>
                             </>
                         )}

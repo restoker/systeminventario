@@ -25,7 +25,12 @@ export default async function PosPage({ searchParams }: PageProps) {
     const params = await searchParams;
     const sucursalId = params?.sucursalId;
 
-    const configuraciones = await db.query.configuracion.findFirst();
+    const [configuraciones, rucPrincipal] = await Promise.all([
+        db.query.configuracion.findFirst(),
+        db.query.rucEmpresa.findFirst({
+            where: { esPrincipal: true },
+        }),
+    ]);
 
     if (session.user.role === 'admin') {
         // ADMIN PART: El administrador puede elegir en qué local vender
@@ -127,6 +132,7 @@ export default async function PosPage({ searchParams }: PageProps) {
                     tipoDocumentos={tipoDocumentos}
                     tiposComprobante={tiposComprobante}
                     tiposPago={tiposPago}
+                    rucPrincipal={rucPrincipal ?? null}
                     recargoTarjeta={configuraciones?.recargoTarjeta ?? 0.05}
                     canChangeSucursal={true}
                 />
@@ -230,6 +236,7 @@ export default async function PosPage({ searchParams }: PageProps) {
                     tipoDocumentos={tipoDocumentos}
                     tiposComprobante={tiposComprobante}
                     tiposPago={tiposPago}
+                    rucPrincipal={rucPrincipal ?? null}
                     recargoTarjeta={configuraciones?.recargoTarjeta ?? 0.05}
                     canChangeSucursal={false}
                 />

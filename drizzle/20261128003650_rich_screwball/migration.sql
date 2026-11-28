@@ -1,0 +1,1 @@
+ALTER TABLE "ventas" ALTER COLUMN "recargo" SET DEFAULT 0;

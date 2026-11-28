@@ -196,6 +196,11 @@ export const adminRoutes: Record<string, NavItem[]> = {
             url: '/dashboard/reportes/ganancias',
             icon: DollarSignIcon,
         },
+        {
+            title: 'Recibos',
+            url: '/dashboard/recibos',
+            icon: ReceiptIcon,
+        },
     ],
     Catalogo: [
         {

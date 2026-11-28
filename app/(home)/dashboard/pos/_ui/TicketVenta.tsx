@@ -23,6 +23,14 @@ export interface CartCheckoutItem {
     imagen?: string;
 }
 
+export interface RucPrincipalTicketInfo {
+    id?: string;
+    numeroRuc: string;
+    nombre?: string;
+    razonSocial?: string | null;
+    direccionFiscal?: string | null;
+}
+
 export interface TicketGeneratedData {
     numeroTicket: string;
     fechaEmision: string;
@@ -35,18 +43,163 @@ export interface TicketGeneratedData {
     numeroDocumento: string;
     clienteNombre: string;
     clienteDireccion?: string;
+    clienteTelefono?: string;
     items: CartCheckoutItem[];
+    subtotalBruto?: number;
+    descuento?: number;
+    descuentoPorcentaje?: number;
     opGravada: number;
     igv: number;
     total: number;
     montoRecibido: number;
     vuelto: number;
     sucursal: Sucursal;
+    rucPrincipal?: RucPrincipalTicketInfo | null;
     vendedorNombre: string;
     tipoPagoNombre?: string;
     tipoPagoId?: string;
     recargoTarjeta?: number;
     montoRecargo?: number;
+}
+
+function getTicketRucNumero(ticketData: TicketGeneratedData): string | null {
+    return (
+        ticketData.rucPrincipal?.numeroRuc ||
+        ticketData.sucursal.rucEmpresa?.numeroRuc ||
+        ticketData.sucursal.ruc ||
+        null
+    );
+}
+
+function getFormattedTicketNumero(ticketData: TicketGeneratedData): string {
+    const corr = ticketData.correlativo?.trim();
+    if (ticketData.serie && corr && /^\d+$/.test(corr)) {
+        return `${ticketData.serie}-${corr.padStart(8, '0')}`;
+    }
+    const match = ticketData.numeroTicket.match(/^([A-Za-z0-9]+)-(\d+)$/);
+    if (match) {
+        return `${match[1]}-${match[2].padStart(8, '0')}`;
+    }
+    return ticketData.numeroTicket;
+}
+
+/**
+ * Normaliza un número telefónico para wa.me (por defecto Perú +51 si tiene 9 dígitos).
+ */
+export function normalizeWhatsAppPhone(rawPhone: string): string | null {
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 9) return null;
+    if (digits.length === 9) return `51${digits}`;
+    return digits;
+}
+
+/**
+ * Construye el mensaje formateado del Ticket / Boleta / Factura para envío por WhatsApp.
+ */
+export function buildTicketWhatsAppMessage(ticketData: TicketGeneratedData): string {
+    const nombreEmpresa = (
+        ticketData.sucursal.razonSocial ||
+        ticketData.sucursal.nombre ||
+        'MI EMPRESA'
+    ).toUpperCase();
+    const rucNumero = getTicketRucNumero(ticketData);
+    const formattedNumero = getFormattedTicketNumero(ticketData);
+
+    const lines: string[] = [
+        `*${nombreEmpresa}*`,
+        `Sucursal: ${ticketData.sucursal.nombre} (${ticketData.sucursal.codigo})`,
+    ];
+
+    if (rucNumero) lines.push(`R.U.C.: ${rucNumero}`);
+    if (ticketData.sucursal.direccion) lines.push(`Dirección: ${ticketData.sucursal.direccion}`);
+    if (ticketData.sucursal.telefono) lines.push(`Tel.: ${ticketData.sucursal.telefono}`);
+
+    lines.push(
+        '--------------------------------',
+        `*${ticketData.tipoComprobanteSunat.toUpperCase()}*`,
+        `*N°: ${formattedNumero}*`,
+        '--------------------------------',
+        `Fecha: ${ticketData.fechaEmision} ${ticketData.horaEmision}`,
+        `Cliente: ${ticketData.clienteNombre}`,
+        `${ticketData.tipoDocumentoNombre}: ${ticketData.numeroDocumento}`
+    );
+
+    if (ticketData.clienteDireccion) {
+        lines.push(`Dirección cliente: ${ticketData.clienteDireccion}`);
+    }
+
+    lines.push('--------------------------------', '*DETALLE DE COMPRA:*');
+
+    ticketData.items.forEach((item) => {
+        const importe = (item.precio * item.cantidad).toFixed(2);
+        lines.push(
+            `• ${item.cantidad} x ${item.name} (S/ ${item.precio.toFixed(2)}) = *S/ ${importe}*`
+        );
+    });
+
+    lines.push('--------------------------------');
+
+    if (ticketData.descuento && ticketData.descuento > 0) {
+        const bruto =
+            ticketData.subtotalBruto ??
+            Number((ticketData.opGravada + ticketData.igv + ticketData.descuento).toFixed(2));
+        const pctLabel = ticketData.descuentoPorcentaje
+            ? ` (${ticketData.descuentoPorcentaje.toFixed(1)}%)`
+            : '';
+        lines.push(`Subtotal: S/ ${bruto.toFixed(2)}`);
+        lines.push(`Descuento${pctLabel}: - S/ ${ticketData.descuento.toFixed(2)}`);
+    }
+
+    lines.push(
+        `Op. Gravada: S/ ${ticketData.opGravada.toFixed(2)}`,
+        `I.G.V. (18%): S/ ${ticketData.igv.toFixed(2)}`
+    );
+
+    if (ticketData.montoRecargo && ticketData.montoRecargo > 0) {
+        const pct = ((ticketData.recargoTarjeta ?? 0.05) * 100).toFixed(1);
+        lines.push(`Recargo Tarjeta (${pct}%): + S/ ${ticketData.montoRecargo.toFixed(2)}`);
+    }
+
+    lines.push(
+        `*TOTAL A PAGAR: S/ ${ticketData.total.toFixed(2)}*`,
+        '--------------------------------',
+        `Método de pago: ${(ticketData.tipoPagoNombre || 'EFECTIVO').toUpperCase()}`,
+        `Monto recibido: S/ ${ticketData.montoRecibido.toFixed(2)}`,
+        `Vuelto: S/ ${ticketData.vuelto.toFixed(2)}`,
+        `SON: ${numeroALetrasSoles(ticketData.total)}`,
+        '',
+        '¡Gracias por su compra!'
+    );
+
+    return lines.join('\n');
+}
+
+/**
+ * Abre WhatsApp Web / App con el comprobante (ticket, boleta o factura) listo para enviar al cliente.
+ */
+export function sendTicketWhatsApp(
+    ticketData: TicketGeneratedData,
+    phoneOverride?: string
+): boolean {
+    const normalized = normalizeWhatsAppPhone(phoneOverride ?? ticketData.clienteTelefono ?? '');
+    if (!normalized) {
+        toast.error('Ingresa un número de WhatsApp válido (mínimo 9 dígitos)');
+        return false;
+    }
+
+    const message = buildTicketWhatsAppMessage(ticketData);
+    const url = `https://wa.me/${normalized}?text=${encodeURIComponent(message)}`;
+    const win = window.open(url, '_blank', 'noopener,noreferrer');
+
+    if (!win) {
+        toast.warning('Habilita las ventanas emergentes para abrir WhatsApp');
+        return false;
+    }
+
+    toast.success(
+        `Abriendo WhatsApp para enviar ${ticketData.tipoComprobanteNombre} (${getFormattedTicketNumero(ticketData)})`
+    );
+    return true;
 }
 
 export function numeroALetrasSoles(monto: number): string {
@@ -118,8 +271,9 @@ export function downloadTicketImage(ticketData: TicketGeneratedData): void {
         const baseHeight = 510;
         const itemRowHeight = 40;
         const extraAddressHeight = ticketData.clienteDireccion ? 22 : 0;
+        const extraDescuentoHeight = ticketData.descuento && ticketData.descuento > 0 ? 34 : 0;
         const extraRecargoHeight = ticketData.montoRecargo && ticketData.montoRecargo > 0 ? 18 : 0;
-        const height = baseHeight + ticketData.items.length * itemRowHeight + extraAddressHeight + extraRecargoHeight;
+        const height = baseHeight + ticketData.items.length * itemRowHeight + extraAddressHeight + extraDescuentoHeight + extraRecargoHeight;
 
         canvas.width = width * scale;
         canvas.height = height * scale;
@@ -175,8 +329,9 @@ export function downloadTicketImage(ticketData: TicketGeneratedData): void {
         drawCenteredText(`SUCURSAL: ${ticketData.sucursal.nombre.toUpperCase()} (${ticketData.sucursal.codigo})`, y, '11px monospace', '#374151');
         y += 15;
 
-        if (ticketData.sucursal.ruc) {
-            drawCenteredText(`R.U.C.: ${ticketData.sucursal.ruc}`, y, 'bold 11px monospace', '#111827');
+        const rucNumero = getTicketRucNumero(ticketData);
+        if (rucNumero) {
+            drawCenteredText(`R.U.C.: ${rucNumero}`, y, 'bold 11px monospace', '#111827');
             y += 15;
         }
 
@@ -197,10 +352,12 @@ export function downloadTicketImage(ticketData: TicketGeneratedData): void {
         drawDashedLine(y);
         y += 18;
 
+        const formattedTicketNumero = getFormattedTicketNumero(ticketData);
+
         // 2. Tipo de comprobante y numeración
         drawCenteredText(ticketData.tipoComprobanteSunat.toUpperCase(), y, 'bold 13px monospace');
         y += 18;
-        drawCenteredText(ticketData.numeroTicket, y, 'bold 15px monospace');
+        drawCenteredText(formattedTicketNumero, y, 'bold 15px monospace');
         y += 12;
 
         drawDashedLine(y);
@@ -267,6 +424,17 @@ export function downloadTicketImage(ticketData: TicketGeneratedData): void {
         y += 18;
 
         // 6. Totales y desglose IGV
+        if (ticketData.descuento && ticketData.descuento > 0) {
+            const bruto = ticketData.subtotalBruto ?? Number((ticketData.opGravada + ticketData.igv + ticketData.descuento).toFixed(2));
+            const pctLabel = ticketData.descuentoPorcentaje
+                ? ` (${ticketData.descuentoPorcentaje.toFixed(1)}%)`
+                : '';
+            drawKeyValue('SUBTOTAL:', `S/ ${bruto.toFixed(2)}`, y);
+            y += 16;
+            drawKeyValue(`DESCUENTO${pctLabel}:`, `- S/ ${ticketData.descuento.toFixed(2)}`, y);
+            y += 16;
+        }
+
         drawKeyValue('OP. GRAVADA (S/):', `S/ ${ticketData.opGravada.toFixed(2)}`, y);
         y += 16;
         drawKeyValue('I.G.V. (18%):', `S/ ${ticketData.igv.toFixed(2)}`, y);
@@ -319,7 +487,7 @@ export function downloadTicketImage(ticketData: TicketGeneratedData): void {
         const barWidthTotal = width - 130;
         ctx.fillStyle = '#111827';
         for (let x = 0; x < barWidthTotal; x += 4) {
-            const bw = (x * 7 + ticketData.numeroTicket.charCodeAt(x % ticketData.numeroTicket.length)) % 3 + 1;
+            const bw = (x * 7 + formattedTicketNumero.charCodeAt(x % formattedTicketNumero.length)) % 3 + 1;
             ctx.fillRect(barStartX + x, y, bw, 28);
         }
         y += 42;
@@ -331,14 +499,14 @@ export function downloadTicketImage(ticketData: TicketGeneratedData): void {
         // Descargar archivo PNG
         const dataUrl = canvas.toDataURL('image/png');
         const link = document.createElement('a');
-        const safeDocNumber = ticketData.numeroTicket.replace(/[^a-zA-Z0-9-_]/g, '_');
+        const safeDocNumber = formattedTicketNumero.replace(/[^a-zA-Z0-9-_]/g, '_');
         link.download = `Ticket_${safeDocNumber}.png`;
         link.href = dataUrl;
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
 
-        toast.success(`Ticket ${ticketData.numeroTicket} descargado correctamente`);
+        toast.success(`Ticket ${formattedTicketNumero} descargado correctamente`);
     } catch (err) {
         console.error(err);
         toast.error('Ocurrió un error al descargar el ticket');
@@ -370,12 +538,14 @@ export function printTicket(ticketData: TicketGeneratedData): void {
         )
         .join('');
 
+    const formattedTicketNumero = getFormattedTicketNumero(ticketData);
+
     printWindow.document.write(`
         <!DOCTYPE html>
         <html lang="es">
         <head>
             <meta charset="UTF-8" />
-            <title>Ticket ${ticketData.numeroTicket}</title>
+            <title>Ticket ${formattedTicketNumero}</title>
             <style>
                 @page { size: 80mm auto; margin: 0; }
                 body {
@@ -397,12 +567,12 @@ export function printTicket(ticketData: TicketGeneratedData): void {
         <body>
             <div class="center bold" style="font-size:14px;">${(ticketData.sucursal.razonSocial || ticketData.sucursal.nombre).toUpperCase()}</div>
             <div class="center">SUCURSAL: ${ticketData.sucursal.nombre} (${ticketData.sucursal.codigo})</div>
-            ${ticketData.sucursal.ruc ? `<div class="center bold">R.U.C.: ${ticketData.sucursal.ruc}</div>` : ''}
+            ${getTicketRucNumero(ticketData) ? `<div class="center bold">R.U.C.: ${getTicketRucNumero(ticketData)}</div>` : ''}
             ${ticketData.sucursal.direccion ? `<div class="center">${ticketData.sucursal.direccion}</div>` : ''}
             ${ticketData.sucursal.telefono ? `<div class="center">TEL: ${ticketData.sucursal.telefono}</div>` : ''}
             <div class="divider"></div>
             <div class="center bold" style="font-size:12px;">${ticketData.tipoComprobanteSunat}</div>
-            <div class="center bold" style="font-size:14px;">${ticketData.numeroTicket}</div>
+            <div class="center bold" style="font-size:14px;">${formattedTicketNumero}</div>
             <div class="divider"></div>
             <div class="row"><span>FECHA:</span><span>${ticketData.fechaEmision} ${ticketData.horaEmision}</span></div>
             <div class="row"><span>CAJERO:</span><span>${ticketData.vendedorNombre}</span></div>
@@ -424,6 +594,10 @@ export function printTicket(ticketData: TicketGeneratedData): void {
                 </tbody>
             </table>
             <div class="divider"></div>
+            ${ticketData.descuento && ticketData.descuento > 0 ? `
+            <div class="row"><span>SUBTOTAL:</span><span>S/ ${(ticketData.subtotalBruto ?? Number((ticketData.opGravada + ticketData.igv + ticketData.descuento).toFixed(2))).toFixed(2)}</span></div>
+            <div class="row"><span>DESCUENTO${ticketData.descuentoPorcentaje ? ` (${ticketData.descuentoPorcentaje.toFixed(1)}%)` : ''}:</span><span>- S/ ${ticketData.descuento.toFixed(2)}</span></div>
+            ` : ''}
             <div class="row"><span>OP. GRAVADA:</span><span>S/ ${ticketData.opGravada.toFixed(2)}</span></div>
             <div class="row"><span>I.G.V. (18%):</span><span>S/ ${ticketData.igv.toFixed(2)}</span></div>
             ${ticketData.montoRecargo && ticketData.montoRecargo > 0 ? `
@@ -461,6 +635,8 @@ export default function TicketVenta({
     className = '',
 }: TicketVentaProps) {
     const ticketRef = useRef<HTMLDivElement>(null);
+    const rucNumero = getTicketRucNumero(ticketData);
+    const formattedTicketNumero = getFormattedTicketNumero(ticketData);
 
     return (
         <div className={`flex flex-col gap-3 ${className}`}>
@@ -508,9 +684,9 @@ export default function TicketVenta({
                     <p className="text-[10px] text-zinc-600">
                         SUCURSAL: {ticketData.sucursal.nombre} ({ticketData.sucursal.codigo})
                     </p>
-                    {ticketData.sucursal.ruc && (
+                    {rucNumero && (
                         <p className="text-[10px] font-bold text-zinc-800">
-                            R.U.C.: {ticketData.sucursal.ruc}
+                            R.U.C.: {rucNumero}
                         </p>
                     )}
                     {ticketData.sucursal.direccion && (
@@ -525,7 +701,7 @@ export default function TicketVenta({
                         {ticketData.tipoComprobanteSunat}
                     </p>
                     <p className="font-extrabold text-sm tracking-wider">
-                        {ticketData.numeroTicket}
+                        {formattedTicketNumero}
                     </p>
                 </div>
 
@@ -592,6 +768,22 @@ export default function TicketVenta({
 
                 {/* Totales del Ticket */}
                 <div className="border-t border-dashed border-zinc-400 pt-2 space-y-0.5 text-[10px]">
+                    {ticketData.descuento !== undefined && ticketData.descuento > 0 && (
+                        <>
+                            <div className="flex justify-between">
+                                <span className="text-zinc-600">SUBTOTAL:</span>
+                                <span>
+                                    S/ {(ticketData.subtotalBruto ?? Number((ticketData.opGravada + ticketData.igv + ticketData.descuento).toFixed(2))).toFixed(2)}
+                                </span>
+                            </div>
+                            <div className="flex justify-between text-emerald-700 font-semibold">
+                                <span>
+                                    DESCUENTO{ticketData.descuentoPorcentaje ? ` (${ticketData.descuentoPorcentaje.toFixed(1)}%)` : ''}:
+                                </span>
+                                <span>- S/ {ticketData.descuento.toFixed(2)}</span>
+                            </div>
+                        </>
+                    )}
                     <div className="flex justify-between">
                         <span className="text-zinc-600">OP. GRAVADA:</span>
                         <span>S/ {ticketData.opGravada.toFixed(2)}</span>
