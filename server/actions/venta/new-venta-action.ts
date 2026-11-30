@@ -604,6 +604,7 @@ export const newVentaAction = actionClient
             revalidatePath('/dashboard/clientes');
             revalidatePath('/dashboard/devoluciones');
             revalidatePath('/dashboard/recibos');
+            revalidatePath('/dashboard/comisiones');
 
             return {
                 ok: true as const,

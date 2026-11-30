@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
     Check,
     Copy,
@@ -96,12 +96,12 @@ function buildTicketData(detalle: ReciboDetalleData): TicketGeneratedData {
         sucursal: detalle.sucursalDetalle,
         rucPrincipal: detalle.rucEmisor
             ? {
-                  id: detalle.rucEmisor.id,
-                  numeroRuc: detalle.rucEmisor.numeroRuc,
-                  nombre: detalle.rucEmisor.nombre,
-                  razonSocial: detalle.rucEmisor.razonSocial,
-                  direccionFiscal: detalle.rucEmisor.direccionFiscal,
-              }
+                id: detalle.rucEmisor.id,
+                numeroRuc: detalle.rucEmisor.numeroRuc,
+                nombre: detalle.rucEmisor.nombre,
+                razonSocial: detalle.rucEmisor.razonSocial,
+                direccionFiscal: detalle.rucEmisor.direccionFiscal,
+            }
             : null,
         vendedorNombre: detalle.vendedorNombre,
         tipoPagoNombre: detalle.metodoPagoNombre,
@@ -286,11 +286,10 @@ export default function SheetReciboDetalle({
                                         role="tab"
                                         aria-selected={activeView === 'detalle'}
                                         onClick={() => setActiveView('detalle')}
-                                        className={`rounded-md px-3 py-1 text-[13px] transition-[background-color,color] duration-150 cursor-pointer ${
-                                            activeView === 'detalle'
+                                        className={`rounded-md px-3 py-1 text-[13px] transition-[background-color,color] duration-150 cursor-pointer ${activeView === 'detalle'
                                                 ? 'bg-foreground text-background font-medium'
                                                 : 'text-muted-foreground hover:text-foreground'
-                                        }`}
+                                            }`}
                                     >
                                         Detalle
                                     </button>
@@ -300,11 +299,10 @@ export default function SheetReciboDetalle({
                                         aria-selected={activeView === 'ticket'}
                                         disabled={!ticketData}
                                         onClick={() => setActiveView('ticket')}
-                                        className={`rounded-md px-3 py-1 text-[13px] transition-[background-color,color] duration-150 cursor-pointer disabled:opacity-50 ${
-                                            activeView === 'ticket'
+                                        className={`rounded-md px-3 py-1 text-[13px] transition-[background-color,color] duration-150 cursor-pointer disabled:opacity-50 ${activeView === 'ticket'
                                                 ? 'bg-foreground text-background font-medium'
                                                 : 'text-muted-foreground hover:text-foreground'
-                                        }`}
+                                            }`}
                                     >
                                         Comprobante 80mm
                                     </button>
