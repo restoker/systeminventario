@@ -12,3 +12,4 @@ export * from './consignacion';
 export * from './clientes';
 export * from './recibos';
 export * from './comisiones';
+export * from './otros-ingresos';

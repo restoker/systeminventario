@@ -27,8 +27,9 @@ import { productosCompras } from "../schema/producto-compra";
 import { egresos } from "../schema/egreso";
 import { rucEmpresa } from "../schema/ruc";
 import { facturacion } from "../schema/facturacion";
+import { ingresos } from "../schema/ingreso";
 
-export const relations = defineRelations({ users, sessions, accounts, categorias, products, marcas, unidades, proveedor, sucursal, tipoComprobante, tipoPago, traslado, trasladoDetalle, stockSucursal, venta, productoVenta, devolucion, kardex, igv, imagenProducto, tipoDocumento, comision, configuracion, caja, comprobante, usuarioSucursal, compra, productosCompras, egresos, rucEmpresa, facturacion }, (r) => ({
+export const relations = defineRelations({ users, sessions, accounts, categorias, products, marcas, unidades, proveedor, sucursal, tipoComprobante, tipoPago, traslado, trasladoDetalle, stockSucursal, venta, productoVenta, devolucion, kardex, igv, imagenProducto, tipoDocumento, comision, configuracion, caja, comprobante, usuarioSucursal, compra, productosCompras, egresos, rucEmpresa, facturacion, ingresos }, (r) => ({
     users: {
         // 1:N — sesiones de Better Auth del usuario.
         sessions: r.many.sessions({
@@ -222,6 +223,10 @@ export const relations = defineRelations({ users, sessions, accounts, categorias
             from: r.caja.id,
             to: r.egresos.cajaId,
         }),
+        ingresos: r.many.ingresos({
+            from: r.caja.id,
+            to: r.ingresos.cajaId,
+        }),
     },
     // Venta: es el lado "N" de todas sus FKs, por eso todas son `one`.
     venta: {
@@ -330,11 +335,15 @@ export const relations = defineRelations({ users, sessions, accounts, categorias
             to: r.users.id,
         }),
     },
-    // Método de pago: usado por muchas ventas.
+    // Método de pago: usado por muchas ventas e ingresos.
     tipoPago: {
         ventas: r.many.venta({
             from: r.tipoPago.id,
             to: r.venta.metodoPagoId,
+        }),
+        ingresos: r.many.ingresos({
+            from: r.tipoPago.id,
+            to: r.ingresos.tipoPagoId,
         }),
     },
     stockSucursal: {
@@ -456,6 +465,24 @@ export const relations = defineRelations({ users, sessions, accounts, categorias
         creadoPor: r.one.users({
             from: r.egresos.createdByUserId,
             to: r.users.id,
+        }),
+    },
+    ingresos: {
+        caja: r.one.caja({
+            from: r.ingresos.cajaId,
+            to: r.caja.id,
+        }),
+        creadoPor: r.one.users({
+            from: r.ingresos.createdByUserId,
+            to: r.users.id,
+        }),
+        tipoPago: r.one.tipoPago({
+            from: r.ingresos.tipoPagoId,
+            to: r.tipoPago.id,
+        }),
+        comprobante: r.one.comprobante({
+            from: r.ingresos.comprobanteId,
+            to: r.comprobante.id,
         }),
     },
     // RUC Empresa (Multi-RUC / Facturación flexible a múltiples razones sociales)

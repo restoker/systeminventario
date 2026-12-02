@@ -201,6 +201,16 @@ export const adminRoutes: Record<string, NavItem[]> = {
             url: '/dashboard/recibos',
             icon: ReceiptIcon,
         },
+        {
+            title: 'Otros Ingresos',
+            url: '/dashboard/otros-ingresos',
+            icon: ReceiptIcon,
+        },
+        {
+            title: 'Ingresos',
+            url: '/dashboard/ingresos',
+            icon: ReceiptIcon,
+        },
     ],
     Catalogo: [
         {
