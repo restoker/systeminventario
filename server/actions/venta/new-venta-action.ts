@@ -66,24 +66,7 @@ export const newVentaAction = actionClient
                 items,
             } = parsedInput;
 
-            // Si es vendedor (saler), verificar que tenga asignada esta sucursal
-            if (role === 'saler') {
-                const asignacion = await db.query.usuarioSucursal.findFirst({
-                    where: {
-                        userId: session.user.id,
-                        sucursalId,
-                    },
-                });
-
-                if (!asignacion) {
-                    return {
-                        ok: false as const,
-                        msg: 'Permiso denegado: No tienes asignada esta sucursal para vender.',
-                    };
-                }
-            }
-
-            // 2. Verificar que la sucursal exista y esté activa
+            // 2. Verificar que la sucursal elegida por el usuario (admin o saler) exista y esté activa
             const sucursalTarget = await db.query.sucursal.findFirst({
                 where: { id: sucursalId },
             });

@@ -13,3 +13,4 @@ export * from './clientes';
 export * from './recibos';
 export * from './comisiones';
 export * from './otros-ingresos';
+export * from './ventas';

@@ -41,8 +41,8 @@ export const relations = defineRelations({ users, sessions, accounts, categorias
             from: r.users.id,
             to: r.accounts.userId
         }),
-        // N:M — sucursales donde el usuario puede vender, a través de `usuario_sucursal`.
-        // admin → varias; saler → una sola (validado al asignar).
+        // N:M — sucursales asociadas al usuario a través de `usuario_sucursal` (opcional/referencial).
+        // Tanto admin como saler pueden elegir libremente en qué sucursal activa vender y abrir caja.
         // Uso: db.query.users.findFirst({ with: { sucursales: true } })
         sucursales: r.many.sucursal({
             from: r.users.id.through(r.usuarioSucursal.userId),
@@ -177,7 +177,7 @@ export const relations = defineRelations({ users, sessions, accounts, categorias
             to: r.traslado.sucursalDestinoId,
             alias: "traslado_destino",
         }),
-        // N:M — usuarios que pueden vender en esta sucursal (inversa de users.sucursales).
+        // N:M — usuarios asociados a esta sucursal (inversa de users.sucursales, opcional/referencial).
         usuarios: r.many.users({
             from: r.sucursal.id.through(r.usuarioSucursal.sucursalId),
             to: r.users.id.through(r.usuarioSucursal.userId),

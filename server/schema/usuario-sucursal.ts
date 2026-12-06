@@ -4,13 +4,9 @@ import { sucursal } from "./sucursal";
 
 /**
  * Tabla intermedia (muchos a muchos) entre usuarios y sucursales.
- * Define en qué sucursales puede vender cada usuario:
- *  - admin: puede tener varias filas (varias sucursales).
- *  - saler: debe tener UNA sola fila (la sucursal asignada).
- *
- * La regla "saler = 1 sucursal" depende del rol (columna de otra tabla), por lo que
- * no se puede expresar con un UNIQUE simple: se valida en la lógica de asignación
- * (server action) antes de insertar.
+ * Almacena asociaciones opcionales/referenciales entre usuarios y sucursales.
+ * Tanto admin como saler pueden elegir en qué sucursal activa vender y abrir caja,
+ * sin quedar restringidos a una única sucursal asignada.
  */
 export const usuarioSucursal = pgTable(
     "usuario_sucursal",

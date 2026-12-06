@@ -53,9 +53,12 @@ export const registerAction = actionClient
                         .where(eq(accounts.userId, id));
                 }
 
-                // Si se envió una sucursal, reemplaza la asignación actual del vendedor.
-                if (sucursalId) {
-                    const asignacion = await reemplazarSucursalesUsuario(id, [sucursalId]);
+                // Si se envió el campo sucursalId, actualiza o limpia la sucursal de referencia del vendedor.
+                if (sucursalId !== undefined) {
+                    const asignacion = await reemplazarSucursalesUsuario(
+                        id,
+                        sucursalId.trim() ? [sucursalId.trim()] : []
+                    );
                     if (!asignacion.ok) return asignacion;
                 }
 
@@ -92,9 +95,9 @@ export const registerAction = actionClient
                 return { ok: false, msg: 'No se pudo registrar el usuario' };
             }
 
-            // Asigna la sucursal al vendedor recién creado.
-            if (sucursalId) {
-                const asignacion = await reemplazarSucursalesUsuario(nuevoUsuario.id, [sucursalId]);
+            // Si se indicó una sucursal de referencia, se asocia opcionalmente al vendedor.
+            if (sucursalId && sucursalId.trim()) {
+                const asignacion = await reemplazarSucursalesUsuario(nuevoUsuario.id, [sucursalId.trim()]);
                 if (!asignacion.ok) {
                     return { ok: false, msg: `Usuario creado, pero no se pudo asignar la sucursal: ${asignacion.msg}` };
                 }

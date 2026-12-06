@@ -8,11 +8,10 @@ import { headers } from "next/headers";
 import { asignarSucursalesSchema } from "@/types/asignar-sucursal-schema";
 
 /**
- * Reemplaza las sucursales asignadas a un usuario.
+ * Reemplaza las sucursales asociadas a un usuario (admin o saler).
  *
- * Regla de negocio (no se puede expresar en la BD porque depende del rol):
- *  - admin → puede tener una o varias sucursales.
- *  - saler → exactamente UNA sucursal. Si ya tenía otra, se reemplaza.
+ * Tanto administradores como vendedores pueden tener una o varias sucursales asociadas
+ * y elegir en qué sucursal activa vender y abrir caja.
  *
  * La lógica vive en `reemplazarSucursalesUsuario` para reutilizarla también
  * desde el registro de vendedores.

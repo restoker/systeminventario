@@ -6,9 +6,9 @@ import { and, eq, inArray } from "drizzle-orm";
 type Resultado = { ok: true } | { ok: false; msg: string };
 
 /**
- * Reemplaza las sucursales asignadas a un usuario aplicando la regla por rol:
- *  - admin → una o varias sucursales.
- *  - saler → exactamente UNA sucursal (si tenía otra, se reemplaza).
+ * Reemplaza las sucursales asociadas a un usuario (N:M).
+ * Tanto admin como saler pueden asociarse a una o varias sucursales (o elegir
+ * libremente en qué sucursal activa vender y abrir caja).
  *
  * Archivo SIN 'use server' a propósito: es lógica interna reutilizada por
  * varias server actions y no debe quedar expuesta como endpoint público.
@@ -19,7 +19,6 @@ export async function reemplazarSucursalesUsuario(
 ): Promise<Resultado> {
     // Elimina IDs duplicados.
     const sucursalIds = [...new Set(sucursalIdsInput)];
-    if (sucursalIds.length === 0) return { ok: false, msg: "Debe asignar al menos una sucursal" };
 
     const usuario = await db.query.users.findFirst({
         where: { id: { eq: userId } },
@@ -27,8 +26,10 @@ export async function reemplazarSucursalesUsuario(
     });
     if (!usuario) return { ok: false, msg: "El usuario no existe" };
 
-    if (usuario.role === "saler" && sucursalIds.length !== 1) {
-        return { ok: false, msg: "Un vendedor solo puede estar asignado a una sucursal" };
+    // Si no se enviaron sucursales, limpia asociaciones previas.
+    if (sucursalIds.length === 0) {
+        await db.delete(usuarioSucursal).where(eq(usuarioSucursal.userId, userId));
+        return { ok: true };
     }
 
     // Todas las sucursales deben existir y estar activas.

@@ -41,7 +41,6 @@ export default function ModalNuevoVendedor({
     handleSubmit,
     reset,
     setValue,
-    setError,
     formState: { errors }
   } = useForm<RegisterSchema>({
     resolver: zodResolver(registerSchema),
@@ -138,13 +137,9 @@ export default function ModalNuevoVendedor({
   if (!isOpen) return null
 
   const onSubmit = (formData: RegisterSchema) => {
-    // El schema la deja opcional (lo comparte el registro público); aquí es obligatoria.
-    if (!formData.sucursalId) {
-      setError('sucursalId', { message: 'Seleccione una sucursal' })
-      return
-    }
     execute({
       ...formData,
+      sucursalId: formData.sucursalId?.trim() ?? '',
       role: 'saler',
       ...(editMode ? { id: editMode } : userToEdit?.id ? { id: userToEdit.id } : {})
     })
@@ -267,11 +262,11 @@ export default function ModalNuevoVendedor({
               )}
             </div>
 
-            {/* Sucursal asignada */}
+            {/* Sucursal de referencia (opcional) */}
             <div className='space-y-1.5 sm:col-span-2'>
               <div className='flex items-center justify-between'>
                 <Label htmlFor='sucursalId' className='text-xs font-medium text-foreground'>
-                  Sucursal <span className='text-destructive'>*</span>
+                  Sucursal de referencia <span className='text-[11px] text-muted-foreground font-normal'>(Opcional)</span>
                 </Label>
                 {sucursales.length === 0 && onOpenNewSucursal && (
                   <button
@@ -291,7 +286,7 @@ export default function ModalNuevoVendedor({
                 className={`h-9 w-full rounded-md border bg-transparent px-3 text-sm shadow-xs outline-none capitalize focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 dark:bg-input/30 ${errors.sucursalId ? 'border-destructive focus-visible:ring-destructive/30' : 'border-input'}`}
               >
                 <option value=''>
-                  {sucursales.length === 0 ? 'No hay sucursales activas' : 'Seleccione una sucursal'}
+                  {sucursales.length === 0 ? 'No hay sucursales activas' : 'Sin sucursal fija (el vendedor elige al operar)'}
                 </option>
                 {sucursales.map(s => (
                   <option key={s.id} value={s.id} className='capitalize'>
@@ -299,23 +294,9 @@ export default function ModalNuevoVendedor({
                   </option>
                 ))}
               </select>
-              {sucursales.length === 0 && (
-                <div className='flex items-center justify-between rounded-md border border-amber-500/20 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300'>
-                  <span>No hay sucursales disponibles. Debes crear una antes de guardar.</span>
-                  {onOpenNewSucursal && (
-                    <Button
-                      type='button'
-                      size='xs'
-                      variant='outline'
-                      onClick={onOpenNewSucursal}
-                      className='ml-2 h-6 text-[11px] border-amber-500/30 bg-background hover:bg-amber-500/20 text-foreground cursor-pointer gap-1'
-                    >
-                      <PlusIcon className='size-3' />
-                      Crear Sucursal
-                    </Button>
-                  )}
-                </div>
-              )}
+              <p className='text-[11px] text-muted-foreground'>
+                El vendedor puede elegir libremente en qué sucursal activa vender y abrir caja.
+              </p>
               {errors.sucursalId && (
                 <p className='text-[11px] text-destructive'>{errors.sucursalId.message}</p>
               )}

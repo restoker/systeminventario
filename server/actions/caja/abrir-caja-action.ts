@@ -17,11 +17,28 @@ export const abrirCajaAction = actionClient
             if (!session) return { ok: false, msg: 'No tienes permiso para realizar esta acción' }
             const user = session.user;
             if (!user) return { ok: false, msg: 'No tienes permiso para realizar esta acción' }
+            if (user.role !== 'admin' && user.role !== 'saler') {
+                return { ok: false, msg: 'No tienes permiso para abrir una caja' }
+            }
             const usuarioId = user.id;
             const sucursalExistente = await db.query.sucursal.findFirst({
                 where: { id: { eq: sucursalId } },
             })
-            if (!sucursalExistente) return { ok: false, msg: 'Sucursal no encontrada' }
+            if (!sucursalExistente || sucursalExistente.activo === false) {
+                return { ok: false, msg: 'Sucursal no encontrada o inactiva' }
+            }
+
+            const cajaYaAbierta = await db.query.caja.findFirst({
+                where: {
+                    AND: [
+                        { estado: 'abierto' },
+                        { sucursalId: sucursalId },
+                    ],
+                },
+            });
+            if (cajaYaAbierta) {
+                return { ok: false, msg: 'Ya existe una caja abierta en esta sucursal' }
+            }
 
             await db.insert(caja).values({
                 userId: usuarioId,
