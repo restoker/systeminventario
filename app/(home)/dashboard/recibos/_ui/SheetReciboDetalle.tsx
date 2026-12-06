@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import {
+    CalendarClock,
     Check,
     Copy,
     CreditCard,
@@ -14,6 +15,7 @@ import {
     Receipt,
     Store,
     User,
+    UserCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -503,6 +505,30 @@ export default function SheetReciboDetalle({
                                                         </span>
                                                     </div>
                                                 )}
+                                            </div>
+
+                                            <div className="rounded-lg bg-muted/30 p-3.5 space-y-1">
+                                                <div className="text-[13px] text-muted-foreground">
+                                                    Venta realizada por
+                                                </div>
+                                                <div className="flex items-center gap-1.5 font-medium text-foreground">
+                                                    <UserCheck className="size-3.5 text-muted-foreground shrink-0" />
+                                                    <span className="leading-snug">
+                                                        {detalle.vendedorNombre}
+                                                    </span>
+                                                </div>
+                                            </div>
+
+                                            <div className="rounded-lg bg-muted/30 p-3.5 space-y-1">
+                                                <div className="text-[13px] text-muted-foreground">
+                                                    Fecha y hora de la venta
+                                                </div>
+                                                <div className="flex items-center gap-1.5 font-medium text-foreground tabular-nums">
+                                                    <CalendarClock className="size-3.5 text-muted-foreground shrink-0" />
+                                                    <span>
+                                                        {detalle.fechaFormateada} · {detalle.horaTicket}
+                                                    </span>
+                                                </div>
                                             </div>
                                         </div>
                                     </section>

@@ -187,8 +187,8 @@ export const adminRoutes: Record<string, NavItem[]> = {
     ],
     Reportes: [
         {
-            title: 'Historial de cobros',
-            url: '/dashboard/reportes/vendedores',
+            title: 'Ventas',
+            url: '/dashboard/ventas',
             icon: UserIcon,
         },
         {
