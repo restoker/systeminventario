@@ -14,3 +14,5 @@ export * from './recibos';
 export * from './comisiones';
 export * from './otros-ingresos';
 export * from './ventas';
+export * from './caja';
+export * from './ingresos';

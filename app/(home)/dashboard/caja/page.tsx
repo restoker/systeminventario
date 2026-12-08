@@ -6,6 +6,7 @@ import SidebarAux, { type UserRole } from "../../_ui/Sidebar";
 import SelectSucursal from "./_ui/SelectSucursal";
 import AbrirCajaView from "./_ui/AbrirCajaView";
 import CajaAbiertaView from "./_ui/CajaAbiertaView";
+import { formatCajaAbiertaData, getCajaAbiertaResumen } from "@/server/queries/caja";
 
 export const dynamic = 'force-dynamic';
 
@@ -61,13 +62,21 @@ export default async function CajaPage({ searchParams }: PageProps) {
     });
 
     if (cajaAbierta) {
+        const resumen = await getCajaAbiertaResumen(
+            cajaAbierta.id,
+            cajaAbierta.montoApertura
+        );
+        const cajaInfo = formatCajaAbiertaData(cajaAbierta);
+
         return (
             <SidebarAux role={role}>
                 <CajaAbiertaView
                     sucursal={selectedSucursal}
                     sucursales={sucursales}
-                    caja={cajaAbierta}
+                    caja={cajaInfo}
+                    resumen={resumen}
                     canChangeSucursal={true}
+                    isAdmin={isAdmin}
                 />
             </SidebarAux>
         );
