@@ -16,3 +16,5 @@ export * from './otros-ingresos';
 export * from './ventas';
 export * from './caja';
 export * from './ingresos';
+export * from './egresos';
+export * from './traslados';

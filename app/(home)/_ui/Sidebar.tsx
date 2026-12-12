@@ -202,6 +202,11 @@ export const adminRoutes: Record<string, NavItem[]> = {
             icon: ReceiptIcon,
         },
         {
+            title: 'Historial movimientos',
+            url: '/dashboard/traslados',
+            icon: ReceiptIcon,
+        },
+        {
             title: 'Otros Ingresos',
             url: '/dashboard/otros-ingresos',
             icon: ReceiptIcon,
@@ -209,6 +214,11 @@ export const adminRoutes: Record<string, NavItem[]> = {
         {
             title: 'Ingresos',
             url: '/dashboard/ingresos',
+            icon: ReceiptIcon,
+        },
+        {
+            title: 'Egresos',
+            url: '/dashboard/egresos',
             icon: ReceiptIcon,
         },
     ],

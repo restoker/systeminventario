@@ -17,6 +17,5 @@ export const egresos = coreTable("egresos", {
     monto: real('monto').notNull(),
     estado: estadoEgresoEnum('estado').default('activo'),
     cajaId: text('cajaId').notNull().references(() => caja.id),
-    createdAt: timestamp('created_at', { mode: 'date', withTimezone: true }).defaultNow(),
     createdByUserId: text('createdByUserId').references(() => users.id),
 });
